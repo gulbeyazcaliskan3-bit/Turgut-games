@@ -16,7 +16,7 @@ import {
   WORKSHOP_FINISHES,
   WORKSHOP_TRAILS,
 } from './config.js';
-import { centroid } from './sliceMath.js';
+import { MIN_SLICE_AREA, centroid, polygonArea, slicePolygon } from './sliceMath.js';
 
 /**
  * Pure camera transform computation so zoomed framing and inverse pointer mapping
@@ -190,7 +190,7 @@ export class Renderer {
     this.particleEngine.render(ctx);
 
     // 7. Recent Slash Flash & Active Laser Slice Drag Preview
-    this._drawSlashEffects(ctx, dragPreview);
+    this._drawSlashEffects(ctx, dragPreview, physics);
 
     // 8. Fruit Juice Splatters/Drops, Edge Shockwaves & Final Cut Vignette
     if (this.vfx) {
@@ -1651,7 +1651,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  _drawSlashEffects(ctx, dragPreview) {
+  _drawSlashEffects(ctx, dragPreview, physics = null) {
     const trail =
       WORKSHOP_TRAILS.find((t) => t.id === this.equippedTrailId) ||
       WORKSHOP_TRAILS[0];
@@ -1695,6 +1695,56 @@ export class Renderer {
         ctx.lineTo(end.x, end.y);
         ctx.stroke();
         ctx.setLineDash([]);
+
+        // Tactical Start & End Precision Nodes
+        for (const nodePt of [start, end]) {
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = trail.color;
+          ctx.beginPath();
+          ctx.arc(nodePt.x, nodePt.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(nodePt.x, nodePt.y, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Live Precision Target Lock & 50/50 Perfect Cut Glint
+        const dragLen = Math.hypot(end.x - start.x, end.y - start.y);
+        if (dragLen >= 14 && physics && Array.isArray(physics.crystals)) {
+          for (const crystal of physics.crystals) {
+            if (crystal.prisma?.destroyed) continue;
+            const outline = physics.getWorldOutline(crystal);
+            const pieces = slicePolygon(outline, start, end, MIN_SLICE_AREA);
+            if (pieces.length >= 2) {
+              const cx = crystal.position.x;
+              const cy = crystal.position.y;
+              let isPerfect = false;
+              if (pieces.length === 2) {
+                const a0 = polygonArea(pieces[0]);
+                const a1 = polygonArea(pieces[1]);
+                const ratio = Math.min(a0, a1) / ((a0 + a1) || 1);
+                isPerfect = ratio >= 0.44 && ratio <= 0.50;
+              }
+              const pulse = 1 + 0.14 * Math.sin(this.timeSec * 10);
+              ctx.globalAlpha = isPerfect ? 0.95 : 0.72;
+              ctx.strokeStyle = isPerfect ? '#FDE68A' : trail.core;
+              ctx.lineWidth = isPerfect ? 2.4 : 1.6;
+              ctx.beginPath();
+              ctx.arc(cx, cy, (isPerfect ? 14 : 10) * pulse, 0, Math.PI * 2);
+              ctx.stroke();
+
+              if (isPerfect) {
+                ctx.globalAlpha = 0.96;
+                ctx.font = '700 11px "Space Grotesk", system-ui, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#FDE68A';
+                ctx.fillText('★ 50/50', cx, cy - 20);
+              }
+            }
+          }
+        }
       }
 
       if (clipped && hitPoint) {

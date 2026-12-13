@@ -321,6 +321,7 @@ class PrismaSliceApp {
             this._hideAllModals();
             this._setState('playing');
             this.physics.addExtraBlades(1);
+            this._syncHud();
             this._syncPowerupHud();
             if (!this.gameRafId) {
               this._startGameLoop();
@@ -344,7 +345,7 @@ class PrismaSliceApp {
           amount: adReward,
           onSuccess: () => {
             this.saveManager.addDust(adReward);
-            this.saveManager.save();
+            this.audio.playDustPurchase();
             this._syncWithLiveServer();
             this._renderWorkshopScreen();
             this._refreshTitleSummary();
@@ -1002,8 +1003,8 @@ class PrismaSliceApp {
       const my = (cutA.y + cutEnd.y) * 0.5;
       const dustReward = perfectHalveCount * 5;
       this.saveManager.addDust(dustReward);
-      this.saveManager.save();
-      this.particles.spawnPopup(mx, my - 34, `+${dustReward} DUST`, '#FCD34D', '★ MÜKEMMEL DİLİM');
+      const perfectSub = getLanguage() === 'en' ? '★ PERFECT HALVE' : '★ MÜKEMMEL DİLİM';
+      this.particles.spawnPopup(mx, my - 34, `+${dustReward} DUST`, '#FCD34D', perfectSub);
       this.particles.spawnSparkleShower(mx, my, '#F59E0B', 20);
       this.audio.playDustPurchase();
     }
@@ -1021,6 +1022,9 @@ class PrismaSliceApp {
     this.saveManager.data.stats.totalSlices += 1;
     this.saveManager.save();
     this._syncHud(Boolean(bonus && bonus.comboBoost > 0));
+    if (perfectHalveCount > 0) {
+      this._syncPowerupHud();
+    }
     this.achievements.evaluate();
   }
 

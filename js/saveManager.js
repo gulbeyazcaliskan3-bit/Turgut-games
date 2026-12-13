@@ -370,6 +370,14 @@ export class SaveManager {
     return { ok: false, usedDust: false, cost };
   }
 
+  addDust(amount) {
+    const delta = Math.round(Number(amount) || 0);
+    if (delta === 0) return this.data.prismDust;
+    this.data.prismDust = Math.max(0, this.data.prismDust + delta);
+    this.save();
+    return this.data.prismDust;
+  }
+
   resetAll() {
     const lang = this.data.settings.language;
     this.data = createDefaultSave();

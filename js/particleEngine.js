@@ -124,6 +124,28 @@ export class ParticleEngine {
     );
   }
 
+  spawnSparkleShower(x, y, color = '#FCD34D', count = 20) {
+    for (let i = 0; i < count; i++) {
+      const p = this.shards[this.shardHead];
+      this.shardHead = (this.shardHead + 1) % MAX_SHARDS;
+      const angle = (Math.PI * 2 * i) / Math.max(1, count) + (Math.random() - 0.5) * 0.35;
+      const speed = 75 + Math.random() * 190;
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 18;
+      p.y = y + (Math.random() - 0.5) * 18;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed - 95;
+      p.size = 2.6 + Math.random() * 4.2;
+      p.rot = Math.random() * Math.PI * 2;
+      p.vRot = (Math.random() - 0.5) * 10;
+      p.maxLife = 0.48 + Math.random() * 0.38;
+      p.life = p.maxLife;
+      p.color = i % 3 === 0 ? '#FFFFFF' : i % 2 === 0 ? '#FEF3C7' : color;
+      p.kind = i % 2 === 0 ? 1 : 2;
+    }
+    this.spawnShockwave(x, y, color, 108, 2.8);
+  }
+
   spawnShockwave(x, y, color, maxRadius = 135, lineWidth = 4, angle = null) {
     const w = this.shockwaves[this.waveHead];
     this.waveHead = (this.waveHead + 1) % MAX_SHOCKWAVES;

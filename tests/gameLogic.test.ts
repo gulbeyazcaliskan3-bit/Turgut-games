@@ -422,5 +422,14 @@ test('AdManager: cooldown tracking, native bridge detection, and rewarded callba
   assert.ok(adManager.lastAdTime > 0);
   assert.equal(adManager.canShowRewardedAd(), false);
   assert.ok(adManager.getRemainingCooldownSec() > 0);
+
+  const mem = new Map<string, string>();
+  const sm = new SaveManager({
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+  } as unknown as null);
+  const startDust = sm.data.prismDust;
+  assert.equal(sm.addDust(5), startDust + 5);
+  assert.equal(sm.addDust(-10000), 0);
 });
 

@@ -198,22 +198,22 @@
     "TG-Q7UVAZ": {
       "playerId": "TG-Q7UVAZ",
       "nickname": "Efebey",
-      "prismDust": 74,
+      "prismDust": 86,
       "pendingDustDelta": 0,
       "forcedDust": null,
       "highestUnlockedLevel": 30,
       "unlockAllOverride": false,
       "stats": {
-        "totalSlices": 165,
-        "crystalsShattered": 418,
+        "totalSlices": 167,
+        "crystalsShattered": 422,
         "highestCombo": 14,
-        "totalScore": 97075,
+        "totalScore": 97882,
         "completedLevels": 30,
         "totalStars": 67,
-        "playTimeSec": 775
+        "playTimeSec": 780
       },
       "createdAt": "2026-12-13T09:01:22.223Z",
-      "lastSeenAt": "2026-12-13T10:01:36.820Z"
+      "lastSeenAt": "2026-12-13T10:13:32.180Z"
     },
     "TG-Z2B555": {
       "playerId": "TG-Z2B555",
@@ -374,6 +374,126 @@
       },
       "createdAt": "2026-12-13T10:01:34.211Z",
       "lastSeenAt": "2026-12-13T10:01:34.211Z"
+    },
+    "TG-EF7PBU": {
+      "playerId": "TG-EF7PBU",
+      "nickname": "Oyuncu",
+      "prismDust": 101,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 2,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 0,
+        "crystalsShattered": 2,
+        "highestCombo": 1,
+        "totalScore": 807,
+        "completedLevels": 1,
+        "totalStars": 3,
+        "playTimeSec": 5
+      },
+      "createdAt": "2026-12-13T10:08:43.990Z",
+      "lastSeenAt": "2026-12-13T10:08:55.897Z"
+    },
+    "TG-U5AWJE": {
+      "playerId": "TG-U5AWJE",
+      "nickname": "Oyuncu",
+      "prismDust": 106,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 2,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 0,
+        "crystalsShattered": 2,
+        "highestCombo": 1,
+        "totalScore": 807,
+        "completedLevels": 1,
+        "totalStars": 3,
+        "playTimeSec": 0
+      },
+      "createdAt": "2026-12-13T10:09:48.633Z",
+      "lastSeenAt": "2026-12-13T10:09:55.135Z"
+    },
+    "TG-VZW3FF": {
+      "playerId": "TG-VZW3FF",
+      "nickname": "Oyuncu",
+      "prismDust": 101,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 2,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 1,
+        "crystalsShattered": 2,
+        "highestCombo": 1,
+        "totalScore": 807,
+        "completedLevels": 1,
+        "totalStars": 3,
+        "playTimeSec": 10
+      },
+      "createdAt": "2026-12-13T10:11:59.205Z",
+      "lastSeenAt": "2026-12-13T10:12:16.986Z"
+    },
+    "TG-4H9HUQ": {
+      "playerId": "TG-4H9HUQ",
+      "nickname": "Oyuncu",
+      "prismDust": 101,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 2,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 1,
+        "crystalsShattered": 2,
+        "highestCombo": 1,
+        "totalScore": 807,
+        "completedLevels": 1,
+        "totalStars": 3,
+        "playTimeSec": 10
+      },
+      "createdAt": "2026-12-13T10:12:44.320Z",
+      "lastSeenAt": "2026-12-13T10:13:00.718Z"
+    },
+    "TG-6L459Y": {
+      "playerId": "TG-6L459Y",
+      "nickname": "Oyuncu",
+      "prismDust": 106,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 2,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 1,
+        "crystalsShattered": 2,
+        "highestCombo": 1,
+        "totalScore": 807,
+        "completedLevels": 1,
+        "totalStars": 3,
+        "playTimeSec": 10
+      },
+      "createdAt": "2026-12-13T10:13:25.498Z",
+      "lastSeenAt": "2026-12-13T10:13:40.624Z"
+    },
+    "TG-J88QXQ": {
+      "playerId": "TG-J88QXQ",
+      "nickname": "Oyuncu",
+      "prismDust": 85,
+      "pendingDustDelta": 0,
+      "forcedDust": null,
+      "highestUnlockedLevel": 1,
+      "unlockAllOverride": false,
+      "stats": {
+        "totalSlices": 0,
+        "crystalsShattered": 0,
+        "highestCombo": 1,
+        "totalScore": 0,
+        "completedLevels": 0,
+        "totalStars": 0,
+        "playTimeSec": 0
+      },
+      "createdAt": "2026-12-13T10:14:03.535Z",
+      "lastSeenAt": "2026-12-13T10:14:15.281Z"
     }
   }
 }
