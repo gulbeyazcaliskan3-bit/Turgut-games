@@ -1,0 +1,1956 @@
+/**
+ * PRISMA SLICE — Main Application Controller & Game State Machine
+ * Turgut Games — v1.3.0 Offline
+ * @module main
+ */
+
+import {
+  CHAPTERS,
+  COMBO_WINDOW_MS,
+  CRYSTAL_COLORS,
+  FRUIT_THEME_PALETTES,
+  INGAME_POWERUP_DUST_COST,
+  LEVELS,
+  MAX_STARS,
+  POWERUP_SHOP_COSTS,
+  TOTAL_LEVELS,
+  WORKSHOP_BLOCK_THEMES,
+  WORKSHOP_FINISHES,
+  WORKSHOP_TRAILS,
+} from './config.js';
+import { applyDomTranslations, getLanguage, setLanguage, t } from './i18n.js';
+import { SaveManager } from './saveManager.js';
+import { AudioEngine } from './audioEngine.js';
+import { ParticleEngine } from './particleEngine.js';
+import { VfxEngine } from './vfxEngine.js';
+import { ACHIEVEMENTS, AchievementManager } from './achievementManager.js';
+import { TutorialManager } from './tutorialManager.js';
+import { PhysicsEngine } from './physicsEngine.js';
+import { Renderer } from './renderer.js';
+import { BackgroundCanvas } from './backgroundCanvas.js';
+import { getComboTier } from './resonanceEngine.js';
+
+class PrismaSliceApp {
+  constructor() {
+    this.saveManager = new SaveManager();
+    this.audio = new AudioEngine();
+    this.particles = new ParticleEngine();
+    this.vfx = new VfxEngine();
+
+    this.achievements = new AchievementManager(this.saveManager, (toast) => {
+      this._showAchievementToast(toast);
+    });
+
+    this.tutorial = new TutorialManager(
+      document.getElementById('tutorial-banner'),
+      document.getElementById('tutorial-badge'),
+      document.getElementById('tutorial-text')
+    );
+
+    this.gameCanvas = document.getElementById('game-canvas');
+    this.bgCanvasEl = document.getElementById('bg-physics-canvas');
+    this.renderer = new Renderer(this.gameCanvas, this.particles, this.vfx);
+    this.bgPhysics = new BackgroundCanvas(this.bgCanvasEl);
+
+    this.physics = new PhysicsEngine({
+      onSliceSuccess: (info) => this._handleSliceSuccess(info),
+      onSteelBlock: (hitPt) => this._handleSteelBlock(hitPt),
+      onCrystalShatter: (info) => this._handleCrystalShatter(info),
+      onResonancePulse: (info) => this._handleResonancePulse(info),
+      onCornerBounce: (info) => this._handleCornerBounce(info),
+      onIceBreak: (blk, shattered, freedCrystal) => this._handleIceBreak(blk, shattered, freedCrystal),
+      onBumperHit: (blk) => this._handleBumperHit(blk),
+      onSplitterCleave: (blk) => this._handleSplitterCleave(blk),
+      onPortalWarp: (portal, crystal) => this._handlePortalWarp(portal, crystal),
+      onChromaShift: (crystal) => this._handleChromaShift(crystal),
+      onComboReset: () => {
+        this.comboDustTierClaimed = 0;
+        this.audio.setAmbientIntensity(1);
+        this._syncHud();
+      },
+      onVictory: (summary) => this._handleVictory(summary),
+      onDefeat: (summary) => this._handleDefeat(summary),
+    });
+
+    // State Machine: 'intro' | 'loading' | 'title' | 'playing' | 'paused' | 'gameover'
+    this.state = 'intro';
+    this.activeSubScreen = null; // 'levels' | 'workshop' | 'stats' | 'achievements' | 'settings'
+    this.currentLevelId = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+    this.selectedChapter = Math.ceil(this.currentLevelId / 5);
+
+    this.gameRafId = null;
+    this.accumulator = 0;
+    this.hitstopTimer = 0;
+    this.playtimeAccum = 0;
+    this.chromaTargeting = false;
+    this.slowMoState = { remaining: 0, duration: 0, factor: 1 };
+    this.comboDustEarnedThisRun = 0;
+    this.comboDustTierClaimed = 0;
+    this.lastShatterPoint = { x: 450, y: 320 };
+    this.finalCutState = {
+      active: false,
+      elapsed: 0,
+      duration: 0.68,
+      summary: null,
+      x: 450,
+      y: 320,
+    };
+    this.dragState = {
+      active: false,
+      pointerId: null,
+      start: { x: 0, y: 0 },
+      end: { x: 0, y: 0 },
+      clipped: false,
+      blockedAll: false,
+      hitPoint: null,
+      samples: [],
+      ribbon: [],
+    };
+
+    this.confirmCallback = null;
+    this.introTimers = [];
+    this.deferredInstallPrompt = null;
+    this.isIOSDevice = false;
+    this.isStandalonePWA = false;
+
+    this._initPreferences();
+    this._bindDomEvents();
+    this._initPWA();
+    this._bindResizeObserver();
+    this._bootSequence();
+  }
+
+  _initPreferences() {
+    const s = this.saveManager.data.settings;
+    setLanguage(s.language);
+    applyDomTranslations();
+    const equippedTheme = this.saveManager.data.workshop.equippedBlockTheme || 'crystal';
+    this.audio.setTheme(equippedTheme);
+    this.audio.setVolumes({
+      masterVolume: s.masterVolume,
+      sfxVolume: s.sfxVolume,
+      muted: s.muted,
+      ambientEnabled: s.ambientEnabled,
+    });
+    this.renderer.setPreferences({
+      screenShake: s.screenShake,
+      equippedTrailId: this.saveManager.data.workshop.equippedTrail,
+      equippedFinishId: this.saveManager.data.workshop.equippedFinish,
+      equippedBlockTheme: equippedTheme,
+    });
+    this.bgPhysics.setReduceMotion(s.reduceMotion);
+    this.vfx.setReduceMotion(s.reduceMotion);
+    this.vfx.setBlockTheme(equippedTheme);
+    this._updateLangButtons();
+    this._updateMuteIcons();
+  }
+
+  _bindDomEvents() {
+    // Intro skip
+    document.getElementById('btn-skip-intro').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._clearBootTimers();
+      this._enterLoadingScreen(450);
+    });
+
+    // Language switchers on Title
+    document.getElementById('btn-lang-tr').addEventListener('click', () => this._switchLanguage('tr'));
+    document.getElementById('btn-lang-en').addEventListener('click', () => this._switchLanguage('en'));
+
+    // Mute toggles
+    document.getElementById('btn-title-mute').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this._toggleMute();
+    });
+    document.getElementById('btn-hud-mute').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this._toggleMute();
+    });
+
+    // Main Menu Primary & Secondary Actions
+    document.getElementById('btn-play').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this.audio.playMenuClick();
+      const targetLevel = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+      this.startLevel(targetLevel);
+    });
+
+    document.getElementById('btn-levels').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openSubScreen('levels');
+    });
+    document.getElementById('btn-workshop').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openSubScreen('workshop');
+    });
+    document.getElementById('btn-stats').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openSubScreen('stats');
+    });
+    document.getElementById('btn-achievements').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openSubScreen('achievements');
+    });
+    document.getElementById('btn-settings').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openSubScreen('settings');
+    });
+
+    // Back buttons in sub-screens
+    document.querySelectorAll('[data-back="title"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this._openSubScreen(null);
+      });
+    });
+
+    // Top HUD controls
+    document.getElementById('btn-hud-pause').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this.audio.playMenuClick();
+      this.togglePause();
+    });
+    document.getElementById('btn-hud-restart').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this.audio.playMenuClick();
+      this.startLevel(this.currentLevelId);
+    });
+
+    // Power-ups Dock
+    document.getElementById('btn-power-quake').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this._usePowerQuake();
+    });
+    document.getElementById('btn-power-chroma').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this._toggleChromaMode();
+    });
+    document.getElementById('btn-power-blade').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this._usePowerExtraBlades();
+    });
+    document.getElementById('btn-cancel-chroma').addEventListener('click', () => {
+      this._setChromaMode(false);
+    });
+
+    // Modals: Pause
+    document.getElementById('btn-pause-resume').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this.togglePause(false);
+    });
+    document.getElementById('btn-pause-restart').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this.startLevel(this.currentLevelId);
+    });
+    document.getElementById('btn-pause-levels').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._exitToSubScreen('levels');
+    });
+    document.getElementById('btn-pause-menu').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._exitToTitle();
+    });
+
+    // Modals: Victory
+    document.getElementById('btn-victory-next').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this.audio.playMenuClick();
+      const nextId = this.currentLevelId < TOTAL_LEVELS ? this.currentLevelId + 1 : 1;
+      this.startLevel(nextId);
+    });
+    document.getElementById('btn-victory-replay').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this.startLevel(this.currentLevelId);
+    });
+    document.getElementById('btn-victory-menu').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._exitToTitle();
+    });
+
+    // Modals: Defeat
+    document.getElementById('btn-defeat-extra-blade').addEventListener('click', () => {
+      this._useExtraBladesFromDefeat();
+    });
+    document.getElementById('btn-defeat-retry').addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      this.audio.playMenuClick();
+      this.startLevel(this.currentLevelId);
+    });
+    document.getElementById('btn-defeat-menu').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._exitToTitle();
+    });
+
+    // Modal Confirm
+    document.getElementById('btn-confirm-cancel').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._hideAllModals();
+      this.confirmCallback = null;
+    });
+    document.getElementById('btn-confirm-ok').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      const cb = this.confirmCallback;
+      this._hideAllModals();
+      this.confirmCallback = null;
+      if (cb) cb();
+    });
+
+    // iOS Install modal close
+    const iosCloseBtn = document.getElementById('btn-ios-install-close');
+    if (iosCloseBtn) {
+      iosCloseBtn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this._hideAllModals();
+      });
+    }
+
+    // Canvas Pointer Slicing & Chroma Targeting
+    this._bindCanvasPointerEvents();
+
+    // Keyboard Shortcuts
+    window.addEventListener('keydown', (e) => this._handleKeyDown(e));
+    window.addEventListener('blur', () => this._clearInputState());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this._clearInputState();
+    });
+  }
+
+  _bindCanvasPointerEvents() {
+    const canvas = this.gameCanvas;
+
+    const getWorldPt = (e) => this.renderer.screenToWorld(e.clientX, e.clientY);
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (this.state !== 'playing') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      this.audio.ensureContext();
+      const pt = getWorldPt(e);
+
+      if (this.chromaTargeting) {
+        const hitCrystal = this.physics.findCrystalAtPoint(pt);
+        if (hitCrystal) {
+          const res = this.saveManager.buyAndConsumePowerup('chroma', INGAME_POWERUP_DUST_COST);
+          if (!res.ok) {
+            this._setChromaMode(false);
+            return;
+          }
+          if (res.usedDust) {
+            this.audio.playDustPurchase();
+            this.particles.spawnPopup(
+              hitCrystal.position.x,
+              hitCrystal.position.y - 26,
+              `-${res.cost} Dust`,
+              '#FBBF24',
+              ''
+            );
+          }
+          this.physics.applyChromaShiftToCrystal(hitCrystal);
+          this._setChromaMode(false);
+          this._syncPowerupHud();
+          this.achievements.evaluate();
+        }
+        return;
+      }
+
+      if (this.physics.bladesLeft <= 0) return;
+      // Multi-touch protection: ignore secondary fingers while an active slice drag is in progress
+      if (this.dragState.active && this.dragState.pointerId !== e.pointerId) return;
+
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Synthetic pointer events may not support capture
+      }
+      const nowMs = performance.now();
+      this.dragState.active = true;
+      this.dragState.pointerId = e.pointerId;
+      this.dragState.start = pt;
+      this.dragState.end = pt;
+      this.dragState.clipped = false;
+      this.dragState.blockedAll = false;
+      this.dragState.hitPoint = null;
+      this.dragState.samples = [{ x: pt.x, y: pt.y, t: nowMs }];
+      this.dragState.ribbon = [{ x: pt.x, y: pt.y }];
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!this.dragState.active || this.state !== 'playing') return;
+      if (e.pointerId !== this.dragState.pointerId) return;
+      const rawEnd = getWorldPt(e);
+      const nowMs = performance.now();
+      const samples = this.dragState.samples;
+      samples.push({ x: rawEnd.x, y: rawEnd.y, t: nowMs });
+      while (samples.length > 2 && nowMs - samples[0].t > 140) {
+        samples.shift();
+      }
+      if (samples.length > 8) {
+        samples.splice(0, samples.length - 8);
+      }
+
+      const preview = this.physics.previewSlice(this.dragState.start, rawEnd);
+      this.dragState.end = preview.end;
+      this.dragState.clipped = preview.clipped;
+      this.dragState.blockedAll = preview.blockedAll;
+      this.dragState.hitPoint = preview.hit;
+
+      const ribbon = this.dragState.ribbon;
+      const lastRib = ribbon[ribbon.length - 1];
+      if (!lastRib || Math.hypot(preview.end.x - lastRib.x, preview.end.y - lastRib.y) >= 4) {
+        ribbon.push({ x: preview.end.x, y: preview.end.y });
+        if (ribbon.length > 14) {
+          ribbon.shift();
+        }
+      }
+    });
+
+    const finishDrag = (e) => {
+      if (!this.dragState.active) return;
+      if (e && e.pointerId !== undefined && this.dragState.pointerId !== null && e.pointerId !== this.dragState.pointerId) {
+        return;
+      }
+      if (e && e.pointerId !== undefined) {
+        try {
+          canvas.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer release error
+        }
+      }
+      const start = { ...this.dragState.start };
+      const rawEnd = e ? getWorldPt(e) : { ...this.dragState.end };
+      const nowMs = performance.now();
+      const samples = this.dragState.samples;
+      let swipeVelocity = null;
+      if (samples && samples.length >= 1) {
+        const anchor = samples[0];
+        const dtSec = Math.max(0.016, (nowMs - anchor.t) / 1000);
+        const vx = Math.max(-2200, Math.min(2200, (rawEnd.x - anchor.x) / dtSec));
+        const vy = Math.max(-2200, Math.min(2200, (rawEnd.y - anchor.y) / dtSec));
+        swipeVelocity = { vx, vy };
+      }
+
+      this._clearInputState();
+
+      if (this.state !== 'playing') return;
+      const dist = Math.hypot(rawEnd.x - start.x, rawEnd.y - start.y);
+      if (dist >= 10) {
+        this.physics.executeSlice(start, rawEnd, swipeVelocity);
+      }
+    };
+
+    canvas.addEventListener('pointerup', finishDrag);
+    canvas.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === this.dragState.pointerId || this.dragState.pointerId === null) {
+        this._clearInputState();
+      }
+    });
+    canvas.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId === this.dragState.pointerId) {
+        this._clearInputState();
+      }
+    });
+    canvas.addEventListener('pointerleave', (e) => {
+      if (!this.dragState.active || e.pointerId !== this.dragState.pointerId) return;
+      let hasCapture = false;
+      try {
+        hasCapture = Boolean(canvas.hasPointerCapture?.(e.pointerId));
+      } catch {
+        hasCapture = false;
+      }
+      if (!hasCapture) {
+        this._clearInputState();
+      }
+    });
+  }
+
+  _bindResizeObserver() {
+    const resizeAll = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this.bgPhysics.resize(w, h);
+      this.renderer.resize(w, h);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(resizeAll);
+      ro.observe(document.body);
+    } else {
+      window.addEventListener('resize', resizeAll);
+    }
+    resizeAll();
+  }
+
+  _handleKeyDown(e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+      return;
+    }
+
+    if (this.state === 'title' && !this.activeSubScreen) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this.audio.playMenuClick();
+        const targetLevel = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+        this.startLevel(targetLevel);
+      }
+      return;
+    }
+
+    if (e.key === 'm' || e.key === 'M') {
+      this._toggleMute();
+      return;
+    }
+
+    if (this.state === 'playing') {
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        this.togglePause(true);
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        this.startLevel(this.currentLevelId);
+      } else if (e.key === '1') {
+        this._usePowerQuake();
+      } else if (e.key === '2') {
+        this._toggleChromaMode();
+      } else if (e.key === '3') {
+        this._usePowerExtraBlades();
+      }
+    } else if (this.state === 'paused') {
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        this.togglePause(false);
+      }
+    }
+  }
+
+  _clearInputState() {
+    if (this.dragState.pointerId !== null && this.gameCanvas) {
+      try {
+        if (this.gameCanvas.hasPointerCapture?.(this.dragState.pointerId)) {
+          this.gameCanvas.releasePointerCapture(this.dragState.pointerId);
+        }
+      } catch {
+        // Ignore release failures on synthetic events
+      }
+    }
+    this.dragState.active = false;
+    this.dragState.pointerId = null;
+    this.dragState.clipped = false;
+    this.dragState.blockedAll = false;
+    this.dragState.hitPoint = null;
+    this.dragState.samples = [];
+    this.dragState.ribbon = [];
+  }
+
+  // =========================================================================
+  // BOOT & SCREEN TRANSITIONS
+  // =========================================================================
+  _clearBootTimers() {
+    for (const id of this.introTimers) clearTimeout(id);
+    this.introTimers = [];
+  }
+
+  _bootSequence() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      const reqLvl = Number(params.get('level'));
+      const startId = reqLvl >= 1 && reqLvl <= TOTAL_LEVELS ? reqLvl : 1;
+      this.startLevel(startId);
+      return;
+    }
+
+    this._setState('intro');
+    // Attempt gentle intro chord on first interaction or immediately if allowed
+    const tryAudioOnce = () => {
+      this.audio.playStudioIntro();
+      window.removeEventListener('pointerdown', tryAudioOnce);
+    };
+    window.addEventListener('pointerdown', tryAudioOnce, { once: true });
+
+    this.introTimers.push(
+      setTimeout(() => {
+        this._enterLoadingScreen(1500);
+      }, 1750)
+    );
+  }
+
+  _enterLoadingScreen(durationMs = 1500) {
+    this._setState('loading');
+    const bar = document.getElementById('loading-bar-fill');
+    const track = document.getElementById('loading-progressbar');
+    const start = performance.now();
+
+    const stepBar = (now) => {
+      if (this.state !== 'loading') return;
+      const p = Math.min(1, (now - start) / durationMs);
+      const pct = Math.round(p * 100);
+      bar.style.width = `${pct}%`;
+      track.setAttribute('aria-valuenow', String(pct));
+      if (p < 1) {
+        requestAnimationFrame(stepBar);
+      } else {
+        this._enterTitleScreen();
+      }
+    };
+    requestAnimationFrame(stepBar);
+  }
+
+  _enterTitleScreen() {
+    this._stopGameLoop();
+    this._hideAllModals();
+    this.tutorial.hide();
+    this.activeSubScreen = null;
+    this._setState('title');
+    this._refreshTitleSummary();
+    this.bgPhysics.start();
+  }
+
+  _openSubScreen(name) {
+    this.activeSubScreen = name;
+    document.querySelectorAll('.screen--panel').forEach((el) => el.classList.remove('active'));
+    const titleScreen = document.getElementById('screen-title');
+
+    if (!name) {
+      titleScreen.classList.add('active');
+      this.bgPhysics.start();
+      this._refreshTitleSummary();
+      return;
+    }
+
+    titleScreen.classList.remove('active');
+    this.bgPhysics.stop();
+    const target = document.getElementById(`screen-${name}`);
+    if (target) target.classList.add('active');
+
+    if (name === 'levels') this._renderLevelsScreen();
+    else if (name === 'workshop') this._renderWorkshopScreen();
+    else if (name === 'stats') this._renderStatsScreen();
+    else if (name === 'achievements') this._renderAchievementsScreen();
+    else if (name === 'settings') this._renderSettingsScreen();
+  }
+
+  _setState(nextState) {
+    this.state = nextState;
+    document.body.dataset.state = nextState;
+
+    const map = {
+      intro: 'screen-intro',
+      loading: 'screen-loading',
+      title: 'screen-title',
+      playing: 'screen-game',
+      paused: 'screen-game',
+      gameover: 'screen-game',
+    };
+
+    document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
+    const targetId = map[nextState];
+    if (targetId) {
+      document.getElementById(targetId).classList.add('active');
+    }
+  }
+
+  _refreshTitleSummary() {
+    const completed = this.saveManager.getCompletedLevelsCount();
+    const stars = this.saveManager.getTotalStars();
+    const dust = this.saveManager.data.prismDust;
+    document.getElementById('summary-levels').textContent = `${completed} / ${TOTAL_LEVELS}`;
+    document.getElementById('summary-stars').textContent = `${stars} / ${MAX_STARS} ★`;
+    document.getElementById('summary-dust').textContent = `${dust} Dust`;
+  }
+
+  // =========================================================================
+  // GAMEPLAY START & SIMULATION LOOP
+  // =========================================================================
+  startLevel(levelId) {
+    this._clearBootTimers();
+    this.bgPhysics.stop();
+    this._hideAllModals();
+    this._setChromaMode(false);
+    this._clearInputState();
+
+    const lvl = LEVELS.find((l) => l.id === levelId) || LEVELS[0];
+    this.currentLevelId = lvl.id;
+    this.particles.clear();
+    this.vfx.clear();
+    this.renderer.clear();
+    this.finalCutState.active = false;
+    document.getElementById('final-cut-banner').classList.add('hidden');
+    this.physics.loadLevel(lvl);
+    this.hitstopTimer = 0;
+    this.accumulator = 0;
+    this.slowMoState = { remaining: 0, duration: 0, factor: 1 };
+    this.comboDustEarnedThisRun = 0;
+    this.comboDustTierClaimed = 0;
+    this.audio.setAmbientIntensity(1);
+
+    this._setState('playing');
+    this.renderer.resize(window.innerWidth, window.innerHeight);
+    this._syncHud();
+    this._syncPowerupHud();
+    this.tutorial.showForLevel(lvl);
+
+    this._startGameLoop();
+  }
+
+  _triggerComboSlowMo(factor = 0.44, duration = 0.42) {
+    if (this.saveManager.data.settings.reduceMotion || this.finalCutState.active) return;
+    this.slowMoState = {
+      remaining: Math.max(this.slowMoState.remaining, duration),
+      duration: Math.max(this.slowMoState.duration, duration),
+      factor: Math.min(this.slowMoState.remaining > 0 ? this.slowMoState.factor : 1, factor),
+    };
+  }
+
+  _startGameLoop() {
+    this._stopGameLoop();
+    let lastTime = performance.now();
+    const FIXED_STEP_MS = 1000 / 60;
+
+    const loop = (now) => {
+      if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'gameover') {
+        return;
+      }
+
+      const rawDt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      let simDt = rawDt;
+
+      if (this.finalCutState.active) {
+        this.slowMoState.remaining = 0;
+        this.vfx.setComboSlowMo(false, 0, this.physics.combo);
+        this.finalCutState.elapsed += rawDt;
+        const progress = Math.min(1, this.finalCutState.elapsed / this.finalCutState.duration);
+        this.vfx.setFinalCut(true, this.finalCutState.x, this.finalCutState.y, progress);
+        simDt = rawDt * 0.24;
+
+        // Gentle slow-motion physics glide
+        this.accumulator += simDt * 1000;
+        let steps = 0;
+        while (this.accumulator >= FIXED_STEP_MS && steps < 2) {
+          this.physics.step(FIXED_STEP_MS);
+          this.accumulator -= FIXED_STEP_MS;
+          steps++;
+        }
+
+        if (this.finalCutState.elapsed >= this.finalCutState.duration) {
+          const summary = this.finalCutState.summary;
+          this.finalCutState.active = false;
+          this.vfx.setFinalCut(false);
+          document.getElementById('final-cut-banner').classList.add('hidden');
+          this._presentVictoryModal(summary);
+        }
+      } else if (this.state === 'playing') {
+        this.playtimeAccum += rawDt;
+        if (this.playtimeAccum >= 5) {
+          this.saveManager.data.stats.playTimeSec += Math.floor(this.playtimeAccum);
+          this.playtimeAccum %= 1;
+          this.saveManager.save();
+        }
+
+        if (this.slowMoState.remaining > 0) {
+          this.slowMoState.remaining = Math.max(0, this.slowMoState.remaining - rawDt);
+          const timeScale = this.slowMoState.remaining > 0 ? this.slowMoState.factor : 1;
+          simDt = rawDt * timeScale;
+          const intensity =
+            this.slowMoState.duration > 0
+              ? Math.min(1, this.slowMoState.remaining / this.slowMoState.duration)
+              : 0;
+          this.vfx.setComboSlowMo(this.slowMoState.remaining > 0, intensity, this.physics.combo);
+        } else {
+          this.vfx.setComboSlowMo(false, 0, this.physics.combo);
+        }
+
+        if (this.hitstopTimer > 0) {
+          this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
+        } else {
+          this.accumulator += simDt * 1000;
+          let steps = 0;
+          while (this.accumulator >= FIXED_STEP_MS && steps < 4) {
+            this.physics.step(FIXED_STEP_MS);
+            this.accumulator -= FIXED_STEP_MS;
+            steps++;
+          }
+        }
+
+        const comboBar = document.getElementById('hud-combo-bar');
+        if (comboBar) {
+          const ratio =
+            this.physics.combo > 1
+              ? Math.max(
+                  0,
+                  Math.min(1, (this.physics.comboExpiresAt - this.physics.simTimeMs) / COMBO_WINDOW_MS)
+                )
+              : 0;
+          comboBar.style.transform = `scaleX(${ratio.toFixed(3)})`;
+        }
+      }
+
+      this.particles.update(simDt);
+      this.vfx.update(simDt, this.physics);
+      this.renderer.update(simDt);
+      this.renderer.render(this.physics, this.dragState);
+
+      this.gameRafId = requestAnimationFrame(loop);
+    };
+
+    this.gameRafId = requestAnimationFrame(loop);
+  }
+
+  _stopGameLoop() {
+    if (this.gameRafId) {
+      cancelAnimationFrame(this.gameRafId);
+      this.gameRafId = null;
+    }
+  }
+
+  togglePause(forcePause = null) {
+    if (this.state !== 'playing' && this.state !== 'paused') return;
+    const shouldPause = forcePause !== null ? forcePause : this.state === 'playing';
+
+    if (shouldPause) {
+      this._clearInputState();
+      this._setState('paused');
+      const lvl = this.physics.level;
+      const lang = getLanguage();
+      document.getElementById('pause-level-label').textContent = `${t('chapter_prefix')} ${lvl.id} — ${
+        lang === 'en' ? lvl.nameEn : lvl.nameTr
+      }`;
+      this._showModal('modal-pause');
+    } else {
+      this._hideAllModals();
+      this._setState('playing');
+    }
+  }
+
+  _exitToTitle() {
+    this._enterTitleScreen();
+  }
+
+  _exitToSubScreen(name) {
+    this._stopGameLoop();
+    this._hideAllModals();
+    this.tutorial.hide();
+    this._setState('title');
+    this._openSubScreen(name);
+  }
+
+  // =========================================================================
+  // PHYSICS EVENT CALLBACKS & JUICE
+  // =========================================================================
+  _handleSliceSuccess({ cutA, cutEnd, slicedCount, airSlicedCount = 0, cutColors = [], bonus = null }) {
+    const trail =
+      WORKSHOP_TRAILS.find((tr) => tr.id === this.saveManager.data.workshop.equippedTrail) ||
+      WORKSHOP_TRAILS[0];
+    const isFruitTheme = this.saveManager.data.workshop.equippedBlockTheme === 'fruit_edition';
+    this.renderer.flashSlash(cutA, cutEnd);
+    this.particles.spawnSliceSparks(cutA.x, cutA.y, cutEnd.x, cutEnd.y, trail.color, 14);
+
+    if (isFruitTheme) {
+      const juiceColors = cutColors.length > 0 ? cutColors : ['ruby'];
+      for (const colKey of juiceColors) {
+        this.vfx.spawnFruitSliceJuice(cutA.x, cutA.y, cutEnd.x, cutEnd.y, colKey);
+      }
+    }
+
+    this.vfx.triggerGridPulse(
+      (cutA.x + cutEnd.x) * 0.5,
+      (cutA.y + cutEnd.y) * 0.5,
+      trail.color,
+      215
+    );
+    this.audio.playSlice(slicedCount, cutColors);
+
+    if (airSlicedCount > 0) {
+      this.audio.playAirSlice();
+    }
+
+    if (bonus && bonus.bonusPoints > 0) {
+      const mx = (cutA.x + cutEnd.x) * 0.5;
+      const my = (cutA.y + cutEnd.y) * 0.5;
+      const label = bonus.labels.map((k) => t(k)).join(' · ');
+      this.particles.spawnPopup(mx, my - 18, `+${bonus.bonusPoints}`, '#FDE68A', label);
+      if (bonus.labels.includes('multi_cleave') || bonus.labels.includes('resonance_pulse')) {
+        this._triggerComboSlowMo(0.48, 0.34);
+      }
+    }
+
+    this.saveManager.data.stats.totalSlices += 1;
+    this.saveManager.save();
+    this._syncHud(Boolean(bonus && bonus.comboBoost > 0));
+    this.achievements.evaluate();
+  }
+
+  _handleSteelBlock(hitPt) {
+    if (hitPt) {
+      this.particles.spawnBurst(hitPt.x, hitPt.y, '#FB7185', 8, 0.55);
+    }
+    this.audio.playSteelClang();
+    this.renderer.addTrauma(0.18);
+  }
+
+  _handleCrystalShatter({ x, y, color, combo, points }) {
+    const palette = CRYSTAL_COLORS[color] || CRYSTAL_COLORS.amber;
+    const isFruitTheme = this.saveManager.data.workshop.equippedBlockTheme === 'fruit_edition';
+    const fruitPalette = FRUIT_THEME_PALETTES[color] || FRUIT_THEME_PALETTES.amber;
+    const burstColor = isFruitTheme ? fruitPalette.juiceColor : palette.particle;
+    const pulseColor = isFruitTheme ? fruitPalette.juiceHighlight : palette.glow;
+
+    const tier = getComboTier(combo);
+    if (tier.dustBonus > this.comboDustTierClaimed) {
+      const gained = tier.dustBonus - this.comboDustTierClaimed;
+      this.comboDustTierClaimed = tier.dustBonus;
+      this.comboDustEarnedThisRun += gained;
+    }
+
+    let comboLabel = combo > 1 ? `COMBO x${combo}` : '';
+    if (tier.id === 'prism') comboLabel = `${t('prism_combo')} x${combo}`;
+    else if (tier.id === 'super') comboLabel = `${t('super_combo')} x${combo}`;
+    else if (tier.id === 'chain') comboLabel = `${t('chain_combo')} x${combo}`;
+
+    this.lastShatterPoint = { x, y };
+    this.particles.spawnBurst(x, y, burstColor, isFruitTheme ? 18 : 24, 1.08);
+    this.particles.spawnShockwave(x, y, pulseColor, 130 + combo * 12, 4);
+    this.particles.spawnPopup(
+      x,
+      y - 12,
+      `+${points}`,
+      isFruitTheme ? fruitPalette.juiceHighlight : palette.particle,
+      comboLabel
+    );
+
+    if (isFruitTheme) {
+      this.vfx.spawnFruitJuiceSplash(x, y, color, Math.min(1.45, 0.92 + combo * 0.14));
+    }
+
+    this.vfx.triggerGridPulse(x, y, pulseColor, 260 + combo * 18);
+    if (combo >= 2) {
+      this.vfx.triggerEdgeShockwave(burstColor, Math.min(1, 0.42 + combo * 0.12));
+    }
+    if (combo >= 3) {
+      this._triggerComboSlowMo(combo >= 6 ? 0.4 : 0.46, combo >= 6 ? 0.48 : 0.36);
+    }
+
+    this.audio.playCrystalShatter(combo, color);
+    this.audio.setAmbientIntensity(combo);
+    this.renderer.addTrauma(Math.min(0.68, 0.25 + combo * 0.06));
+    this.hitstopTimer = combo >= 2 ? 0.042 : 0.025;
+
+    this.saveManager.data.stats.crystalsShattered += 2;
+    if (combo > this.saveManager.data.stats.highestCombo) {
+      this.saveManager.data.stats.highestCombo = combo;
+    }
+    this.saveManager.save();
+    this._syncHud(true);
+    this.achievements.evaluate();
+  }
+
+  _handleResonancePulse({ x, y }) {
+    this.particles.spawnShockwave(x, y, '#FCD34D', 195, 3.5);
+    this.particles.spawnBurst(x, y, '#FEF3C7', 16, 0.9);
+    this.vfx.triggerGridPulse(x, y, '#FCD34D', 310);
+    this.vfx.triggerEdgeShockwave('#FBBF24', 0.78);
+    this.audio.playResonancePulse();
+    this.renderer.addTrauma(0.28);
+    this._triggerComboSlowMo(0.48, 0.32);
+  }
+
+  _handleCornerBounce({ x, y, speed, color }) {
+    const isFruitTheme = this.saveManager.data.workshop.equippedBlockTheme === 'fruit_edition';
+    const palette = CRYSTAL_COLORS[color] || CRYSTAL_COLORS.amber;
+    if (isFruitTheme) {
+      const fruitPalette = FRUIT_THEME_PALETTES[color] || FRUIT_THEME_PALETTES.amber;
+      this.particles.spawnBurst(x, y, fruitPalette.juiceHighlight, 4, 0.35);
+      if (speed >= 2.4) {
+        this.vfx.spawnFruitJuiceSplash(x, y, color, 0.36);
+      }
+    } else {
+      this.particles.spawnBurst(x, y, palette.particle, 5, 0.42);
+    }
+    this.audio.playCrystalClink(speed);
+  }
+
+  _handleIceBreak(blk, shattered, freedCrystal = false) {
+    this.particles.spawnBurst(
+      blk.position.x,
+      blk.position.y,
+      '#BAE6FD',
+      shattered ? 20 : 9,
+      shattered ? 0.9 : 0.45
+    );
+    if (shattered) {
+      this.particles.spawnShockwave(blk.position.x, blk.position.y, '#7DD3FC', 90, 2.5);
+      if (freedCrystal) {
+        this.particles.spawnPopup(
+          blk.position.x,
+          blk.position.y - 14,
+          t('crystal_freed'),
+          '#FB7185',
+          ''
+        );
+      }
+      this.saveManager.data.stats.iceBroken += 1;
+      this.saveManager.save();
+      this.achievements.evaluate();
+    } else {
+      this.particles.spawnPopup(
+        blk.position.x,
+        blk.position.y - 12,
+        t('ice_cracked'),
+        '#E0F2FE',
+        ''
+      );
+    }
+    this.audio.playIceBreak(shattered);
+    this.renderer.addTrauma(shattered ? 0.25 : 0.12);
+    this._syncHud();
+  }
+
+  _handleBumperHit(blk) {
+    this.particles.spawnShockwave(blk.position.x, blk.position.y, '#FBBF24', 65, 2.5);
+    this.audio.playBumper();
+    this.renderer.addTrauma(0.14);
+  }
+
+  _handleSplitterCleave(blk) {
+    this.particles.spawnBurst(blk.position.x, blk.position.y - 10, '#FDE68A', 12, 0.75);
+    this.audio.playSlice(2);
+  }
+
+  _handlePortalWarp(portal, crystal) {
+    this.particles.spawnShockwave(portal.position.x, portal.position.y, portal.prisma.color, 55, 2);
+    this.particles.spawnShockwave(
+      portal.prisma.targetX,
+      portal.prisma.targetY,
+      portal.prisma.color,
+      65,
+      2.5
+    );
+    this.particles.spawnBurst(crystal.position.x, crystal.position.y, portal.prisma.color, 10, 0.7);
+    this.audio.playPortalWarp();
+    this.saveManager.data.stats.portalWarps += 1;
+    this.saveManager.save();
+    this.achievements.evaluate();
+  }
+
+  _handleChromaShift(crystal) {
+    const col = CRYSTAL_COLORS[crystal.prisma.color] || CRYSTAL_COLORS.cyan;
+    this.particles.spawnShockwave(crystal.position.x, crystal.position.y, col.glow, 75, 2.5);
+    this.particles.spawnBurst(crystal.position.x, crystal.position.y, col.particle, 12, 0.65);
+    this.audio.playCrystalShatter(3);
+  }
+
+  _handleVictory(summary) {
+    this._setState('gameover');
+    this.tutorial.hide();
+    this._setChromaMode(false);
+    this.audio.setAmbientIntensity(1);
+
+    const reward = this.saveManager.recordLevelClear(
+      this.currentLevelId,
+      summary.score,
+      summary.stars,
+      {
+        isOneSliceMaster: Boolean(summary.isOneSliceMaster),
+        comboBonusDust: this.comboDustEarnedThisRun,
+      }
+    );
+    this.achievements.evaluate();
+    this._pendingVictoryReward = reward;
+
+    const reduceMotion = this.saveManager.data.settings.reduceMotion;
+    this.finalCutState = {
+      active: true,
+      elapsed: 0,
+      duration: reduceMotion ? 0.16 : 0.68,
+      summary,
+      x: this.lastShatterPoint.x,
+      y: this.lastShatterPoint.y,
+    };
+
+    this.vfx.triggerEdgeShockwave('#FBBF24', 1.0);
+    this.vfx.triggerGridPulse(this.lastShatterPoint.x, this.lastShatterPoint.y, '#FBBF24', 360);
+    this.audio.playFinalCut();
+    document.getElementById('final-cut-banner').classList.remove('hidden');
+  }
+
+  _presentVictoryModal(summary) {
+    this.audio.playVictory();
+    if (summary.isOneSliceMaster) {
+      this.audio.playOneSliceMaster();
+    }
+    const reward = this._pendingVictoryReward || { dustEarned: 0 };
+    const lvl = this.physics.level;
+    const lang = getLanguage();
+    document.getElementById('victory-level-name').textContent = `${t('chapter_prefix')} ${lvl.id} · ${
+      lang === 'en' ? lvl.nameEn : lvl.nameTr
+    }`;
+    document.getElementById('victory-score').textContent = String(summary.score);
+    document.getElementById('victory-combo').textContent = `x${summary.maxCombo}`;
+    document.getElementById('victory-dust').textContent = `+${reward.dustEarned}`;
+
+    const masteryBanner = document.getElementById('victory-mastery-banner');
+    if (masteryBanner) {
+      masteryBanner.classList.toggle('hidden', !summary.isOneSliceMaster);
+    }
+
+    const starsWrap = document.getElementById('victory-stars');
+    starsWrap.querySelectorAll('.v-star').forEach((el) => {
+      const idx = Number(el.dataset.star);
+      el.classList.toggle('earned', idx <= summary.stars);
+    });
+
+    const nextBtn = document.getElementById('btn-victory-next');
+    nextBtn.textContent =
+      this.currentLevelId < TOTAL_LEVELS ? t('next_level') : t('replay');
+
+    this.renderer.render(this.physics, this.dragState);
+    this._stopGameLoop();
+    this._showModal('modal-victory');
+  }
+
+  _handleDefeat(summary) {
+    this._setState('gameover');
+    this.tutorial.hide();
+    this._setChromaMode(false);
+    this.audio.setAmbientIntensity(1);
+    this.audio.playDefeat();
+    this.renderer.render(this.physics, this.dragState);
+    this._stopGameLoop();
+
+    document.getElementById('defeat-score').textContent = String(summary.score);
+    document.getElementById('defeat-progress').textContent = `${summary.remainingCrystals}`;
+
+    const extraBtn = document.getElementById('btn-defeat-extra-blade');
+    const hasFree = this.saveManager.data.powerups.blade > 0;
+    const canBuy = this.saveManager.data.prismDust >= INGAME_POWERUP_DUST_COST;
+    if (hasFree) {
+      extraBtn.textContent = t('use_extra_blade');
+      extraBtn.classList.remove('hidden');
+    } else if (canBuy) {
+      extraBtn.textContent = t('use_extra_blade_dust');
+      extraBtn.classList.remove('hidden');
+    } else {
+      extraBtn.classList.add('hidden');
+    }
+
+    this._showModal('modal-defeat');
+  }
+
+  // =========================================================================
+  // POWER-UPS & IN-GAME 50 DUST ECONOMY
+  // =========================================================================
+  _usePowerQuake() {
+    if (this.state !== 'playing') return;
+    const res = this.saveManager.buyAndConsumePowerup('quake', INGAME_POWERUP_DUST_COST);
+    if (!res.ok) return;
+
+    if (res.usedDust) {
+      this.audio.playDustPurchase();
+      this.particles.spawnPopup(450, 460, `-${res.cost} Dust`, '#FBBF24', '');
+    }
+
+    this.physics.triggerQuake();
+    this.audio.playQuake();
+    this.vfx.triggerEdgeShockwave('#F59E0B', 0.72);
+    this.renderer.addTrauma(0.72);
+    this._syncPowerupHud();
+    this.achievements.evaluate();
+  }
+
+  _toggleChromaMode() {
+    if (this.state !== 'playing') return;
+    const hasFree = this.saveManager.data.powerups.chroma > 0;
+    const canBuy = this.saveManager.data.prismDust >= INGAME_POWERUP_DUST_COST;
+    if (!this.chromaTargeting && !hasFree && !canBuy) return;
+    this._setChromaMode(!this.chromaTargeting);
+  }
+
+  _setChromaMode(enabled) {
+    this.chromaTargeting = enabled;
+    document.getElementById('btn-power-chroma').classList.toggle('active-mode', enabled);
+    document.getElementById('chroma-mode-banner').classList.toggle('hidden', !enabled);
+  }
+
+  _usePowerExtraBlades() {
+    if (this.state !== 'playing') return;
+    const res = this.saveManager.buyAndConsumePowerup('blade', INGAME_POWERUP_DUST_COST);
+    if (!res.ok) return;
+
+    if (res.usedDust) {
+      this.audio.playDustPurchase();
+      this.particles.spawnPopup(450, 420, `-${res.cost} Dust`, '#FBBF24', '');
+    } else {
+      this.audio.playMenuClick();
+    }
+
+    this.physics.addExtraBlades(2);
+    this._syncHud();
+    this._syncPowerupHud();
+    this.achievements.evaluate();
+  }
+
+  _useExtraBladesFromDefeat() {
+    const res = this.saveManager.buyAndConsumePowerup('blade', INGAME_POWERUP_DUST_COST);
+    if (!res.ok) return;
+
+    this._hideAllModals();
+    this._setState('playing');
+    this.physics.addExtraBlades(2);
+    if (!this.gameRafId) {
+      this._startGameLoop();
+    }
+    if (res.usedDust) {
+      this.audio.playDustPurchase();
+    } else {
+      this.audio.playMenuClick();
+    }
+    this._syncHud();
+    this._syncPowerupHud();
+  }
+
+  // =========================================================================
+  // HUD UPDATES
+  // =========================================================================
+  _syncHud(comboBumped = false) {
+    const lvl = this.physics.level;
+    if (!lvl) return;
+    const lang = getLanguage();
+    document.getElementById('hud-chapter-label').textContent = `${t('chapter_prefix')} ${lvl.id}`;
+    document.getElementById('hud-level-name').textContent =
+      lang === 'en' ? lvl.nameEn : lvl.nameTr;
+
+    document.getElementById('hud-blades-left').textContent = String(this.physics.bladesLeft);
+    document.getElementById('hud-score').textContent = String(this.physics.score);
+    document.getElementById('hud-combo').textContent = `x${this.physics.combo}`;
+    document.getElementById('hud-crystals-remaining').textContent = `${this.physics.getRemainingTargetCount()}`;
+
+    const comboBox = document.getElementById('hud-combo-box');
+    if (comboBox) {
+      comboBox.classList.toggle('combo-hot', this.physics.combo >= 3);
+      if (comboBumped && this.physics.combo > 1) {
+        comboBox.classList.remove('combo-bump');
+        void comboBox.offsetWidth;
+        comboBox.classList.add('combo-bump');
+      }
+    }
+    const comboBar = document.getElementById('hud-combo-bar');
+    if (comboBar && this.physics.combo <= 1) {
+      comboBar.style.transform = 'scaleX(0)';
+    }
+
+    const maxScore = lvl.starScores[2] || 500;
+    const pct = Math.min(100, Math.round((this.physics.score / maxScore) * 100));
+    document.getElementById('hud-star-fill').style.width = `${pct}%`;
+
+    const s1 = lvl.starScores[0];
+    const s2 = lvl.starScores[1];
+    const s3 = lvl.starScores[2];
+    document.getElementById('star-marker-1').classList.toggle('lit', this.physics.score >= s1);
+    document.getElementById('star-marker-2').classList.toggle('lit', this.physics.score >= s2);
+    document.getElementById('star-marker-3').classList.toggle('lit', this.physics.score >= s3);
+  }
+
+  _syncPowerupHud() {
+    const save = this.saveManager.data;
+    const p = save.powerups;
+    const dust = save.prismDust;
+    const dustBalanceEl = document.getElementById('dock-dust-balance');
+    if (dustBalanceEl) {
+      dustBalanceEl.textContent = String(dust);
+    }
+
+    const specs = [
+      { key: 'quake', btnId: 'btn-power-quake', countId: 'count-power-quake' },
+      { key: 'chroma', btnId: 'btn-power-chroma', countId: 'count-power-chroma' },
+      { key: 'blade', btnId: 'btn-power-blade', countId: 'count-power-blade' },
+    ];
+
+    for (const sp of specs) {
+      const count = p[sp.key] || 0;
+      const btn = document.getElementById(sp.btnId);
+      const countEl = document.getElementById(sp.countId);
+      if (count > 0) {
+        countEl.textContent = `×${count}`;
+        btn.classList.remove('buy-dust');
+        btn.disabled = false;
+      } else {
+        countEl.textContent = `${INGAME_POWERUP_DUST_COST} Dust`;
+        btn.classList.add('buy-dust');
+        btn.disabled = dust < INGAME_POWERUP_DUST_COST;
+      }
+    }
+  }
+
+  // =========================================================================
+  // SUB-SCREENS RENDERERS
+  // =========================================================================
+  _renderLevelsScreen() {
+    const lang = getLanguage();
+    const save = this.saveManager.data;
+    document.getElementById('levels-total-stars').textContent = `${this.saveManager.getTotalStars()} / ${MAX_STARS} ★`;
+
+    const tabsEl = document.getElementById('chapter-tabs');
+    tabsEl.innerHTML = '';
+    for (const ch of CHAPTERS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.className = `chapter-tab ${ch.id === this.selectedChapter ? 'active' : ''}`;
+      btn.textContent = lang === 'en' ? ch.nameEn : ch.nameTr;
+      btn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this.selectedChapter = ch.id;
+        this._renderLevelsScreen();
+      });
+      tabsEl.appendChild(btn);
+    }
+
+    const chapter = CHAPTERS.find((c) => c.id === this.selectedChapter) || CHAPTERS[0];
+    const gridEl = document.getElementById('levels-grid');
+    gridEl.innerHTML = '';
+
+    for (const lvl of LEVELS) {
+      if (lvl.id < chapter.range[0] || lvl.id > chapter.range[1]) continue;
+      const unlocked = lvl.id <= save.highestUnlockedLevel;
+      const lvlSave = save.levels[lvl.id];
+      const stars = lvlSave?.stars || 0;
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'level-card';
+      card.disabled = !unlocked;
+
+      const starMarkup = [1, 2, 3]
+        .map((n) => `<span class="${n <= stars ? 'earned' : ''}">★</span>`)
+        .join('');
+
+      const masteryBadge = lvlSave?.oneSliceMaster
+        ? `<span class="level-mastery-badge">◆ ${t('one_slice_card_badge')}</span>`
+        : '';
+
+      card.innerHTML = `
+        <div class="level-card-top">
+          <span class="level-num">${String(lvl.id).padStart(2, '0')}</span>
+          <span class="level-stars">${starMarkup}</span>
+        </div>
+        <div class="level-name">${lang === 'en' ? lvl.nameEn : lvl.nameTr}</div>
+        <div class="level-card-bottom">
+          <div class="level-best">${
+            unlocked
+              ? lvlSave?.bestScore
+                ? `${t('best_score')}: ${lvlSave.bestScore}`
+                : t('unlocked')
+              : t('locked')
+          }</div>
+          ${masteryBadge}
+        </div>
+      `;
+
+      if (unlocked) {
+        card.addEventListener('click', () => {
+          this.audio.playMenuClick();
+          this.startLevel(lvl.id);
+        });
+      }
+      gridEl.appendChild(card);
+    }
+  }
+
+  _renderWorkshopScreen() {
+    const lang = getLanguage();
+    const save = this.saveManager.data;
+    document.getElementById('workshop-dust-balance').textContent = `${save.prismDust} Dust`;
+
+    const container = document.getElementById('workshop-content');
+    container.innerHTML = '';
+
+    // 0. Block Appearance Themes (Saf Kristal & Taze Meyve Koleksiyonu)
+    const unlockedThemes = Array.isArray(save.workshop.unlockedBlockThemes)
+      ? save.workshop.unlockedBlockThemes
+      : ['crystal'];
+    const equippedTheme = save.workshop.equippedBlockTheme || 'crystal';
+
+    const themeSec = document.createElement('div');
+    themeSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_block_themes')}</h3>`;
+    const themeGrid = document.createElement('div');
+    themeGrid.className = 'workshop-grid';
+
+    for (const item of WORKSHOP_BLOCK_THEMES) {
+      const owned = item.cost === 0 || unlockedThemes.includes(item.id);
+      const equipped = equippedTheme === item.id;
+      const card = document.createElement('div');
+      card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
+      card.dataset.themeId = item.id;
+      card.innerHTML = `
+        <div class="workshop-swatch" style="background: ${item.swatch};"></div>
+        <div>
+          <div class="workshop-item-name">${lang === 'en' ? item.nameEn : item.nameTr}</div>
+          <p class="workshop-item-desc">${lang === 'en' ? item.descEn : item.descTr}</p>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = equipped ? 'btn-metal' : 'btn-primary-gold';
+      btn.style.minHeight = '40px';
+      btn.style.fontSize = '0.84rem';
+
+      if (equipped) {
+        btn.textContent = t('equipped');
+        btn.disabled = true;
+      } else if (owned) {
+        btn.textContent = t('equip');
+        btn.addEventListener('click', () => {
+          this.audio.setTheme(item.id);
+          this.audio.playMenuClick();
+          save.workshop.equippedBlockTheme = item.id;
+          this.renderer.setPreferences({ equippedBlockTheme: item.id });
+          this.vfx.setBlockTheme(item.id);
+          this.saveManager.save();
+          this._renderWorkshopScreen();
+        });
+      } else {
+        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
+        btn.disabled = save.prismDust < item.cost;
+        btn.addEventListener('click', () => {
+          if (save.prismDust < item.cost) return;
+          save.prismDust -= item.cost;
+          if (!Array.isArray(save.workshop.unlockedBlockThemes)) {
+            save.workshop.unlockedBlockThemes = ['crystal'];
+          }
+          if (!save.workshop.unlockedBlockThemes.includes(item.id)) {
+            save.workshop.unlockedBlockThemes.push(item.id);
+          }
+          save.workshop.equippedBlockTheme = item.id;
+          this.audio.setTheme(item.id);
+          this.audio.playCrystalShatter(4, 'ruby');
+          this.renderer.setPreferences({ equippedBlockTheme: item.id });
+          this.vfx.setBlockTheme(item.id);
+          this.saveManager.save();
+          this.achievements.evaluate();
+          this._renderWorkshopScreen();
+        });
+      }
+      card.appendChild(btn);
+      themeGrid.appendChild(card);
+    }
+    themeSec.appendChild(themeGrid);
+    container.appendChild(themeSec);
+
+    // 1. Trails
+    const trailsSec = document.createElement('div');
+    trailsSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_trails')}</h3>`;
+    const trailsGrid = document.createElement('div');
+    trailsGrid.className = 'workshop-grid';
+
+    for (const item of WORKSHOP_TRAILS) {
+      const owned = save.workshop.unlockedTrails.includes(item.id);
+      const equipped = save.workshop.equippedTrail === item.id;
+      const card = document.createElement('div');
+      card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
+      card.innerHTML = `
+        <div class="workshop-swatch" style="background: ${item.swatch};"></div>
+        <div>
+          <div class="workshop-item-name">${lang === 'en' ? item.nameEn : item.nameTr}</div>
+          <p class="workshop-item-desc">${lang === 'en' ? item.descEn : item.descTr}</p>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = equipped ? 'btn-metal' : 'btn-primary-gold';
+      btn.style.minHeight = '40px';
+      btn.style.fontSize = '0.84rem';
+
+      if (equipped) {
+        btn.textContent = t('equipped');
+        btn.disabled = true;
+      } else if (owned) {
+        btn.textContent = t('equip');
+        btn.addEventListener('click', () => {
+          this.audio.playMenuClick();
+          save.workshop.equippedTrail = item.id;
+          this.renderer.setPreferences({ equippedTrailId: item.id });
+          this.saveManager.save();
+          this._renderWorkshopScreen();
+        });
+      } else {
+        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
+        btn.disabled = save.prismDust < item.cost;
+        btn.addEventListener('click', () => {
+          if (save.prismDust < item.cost) return;
+          this.audio.playCrystalShatter(4);
+          save.prismDust -= item.cost;
+          save.workshop.unlockedTrails.push(item.id);
+          save.workshop.equippedTrail = item.id;
+          this.renderer.setPreferences({ equippedTrailId: item.id });
+          this.saveManager.save();
+          this.achievements.evaluate();
+          this._renderWorkshopScreen();
+        });
+      }
+      card.appendChild(btn);
+      trailsGrid.appendChild(card);
+    }
+    trailsSec.appendChild(trailsGrid);
+    container.appendChild(trailsSec);
+
+    // 2. Finishes
+    const finSec = document.createElement('div');
+    finSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_finishes')}</h3>`;
+    const finGrid = document.createElement('div');
+    finGrid.className = 'workshop-grid';
+
+    for (const item of WORKSHOP_FINISHES) {
+      const owned = save.workshop.unlockedFinishes.includes(item.id);
+      const equipped = save.workshop.equippedFinish === item.id;
+      const card = document.createElement('div');
+      card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
+      card.innerHTML = `
+        <div class="workshop-swatch" style="background: ${item.swatch};"></div>
+        <div>
+          <div class="workshop-item-name">${lang === 'en' ? item.nameEn : item.nameTr}</div>
+          <p class="workshop-item-desc">${lang === 'en' ? item.descEn : item.descTr}</p>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = equipped ? 'btn-metal' : 'btn-primary-gold';
+      btn.style.minHeight = '40px';
+      btn.style.fontSize = '0.84rem';
+
+      if (equipped) {
+        btn.textContent = t('equipped');
+        btn.disabled = true;
+      } else if (owned) {
+        btn.textContent = t('equip');
+        btn.addEventListener('click', () => {
+          this.audio.playMenuClick();
+          save.workshop.equippedFinish = item.id;
+          this.renderer.setPreferences({ equippedFinishId: item.id });
+          this.saveManager.save();
+          this._renderWorkshopScreen();
+        });
+      } else {
+        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
+        btn.disabled = save.prismDust < item.cost;
+        btn.addEventListener('click', () => {
+          if (save.prismDust < item.cost) return;
+          this.audio.playCrystalShatter(4);
+          save.prismDust -= item.cost;
+          save.workshop.unlockedFinishes.push(item.id);
+          save.workshop.equippedFinish = item.id;
+          this.renderer.setPreferences({ equippedFinishId: item.id });
+          this.saveManager.save();
+          this.achievements.evaluate();
+          this._renderWorkshopScreen();
+        });
+      }
+      card.appendChild(btn);
+      finGrid.appendChild(card);
+    }
+    finSec.appendChild(finGrid);
+    container.appendChild(finSec);
+
+    // 3. Power-up Supply
+    const powSec = document.createElement('div');
+    powSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_powerups')}</h3>`;
+    const powGrid = document.createElement('div');
+    powGrid.className = 'workshop-grid';
+    const powerSpecs = [
+      { key: 'quake', labelKey: 'power_quake', cost: POWERUP_SHOP_COSTS.quake },
+      { key: 'chroma', labelKey: 'power_chroma', cost: POWERUP_SHOP_COSTS.chroma },
+      { key: 'blade', labelKey: 'power_blade', cost: POWERUP_SHOP_COSTS.blade },
+    ];
+    for (const ps of powerSpecs) {
+      const card = document.createElement('div');
+      card.className = 'workshop-card';
+      card.innerHTML = `
+        <div class="workshop-item-name">${t(ps.labelKey)}</div>
+        <div class="level-best tabular-nums">×${save.powerups[ps.key]}</div>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-metal';
+      btn.textContent = `${t('buy_pack')} · ${ps.cost} Dust`;
+      btn.disabled = save.prismDust < ps.cost;
+      btn.addEventListener('click', () => {
+        if (save.prismDust < ps.cost) return;
+        this.audio.playMenuClick();
+        save.prismDust -= ps.cost;
+        save.powerups[ps.key] += 1;
+        this.saveManager.save();
+        this._renderWorkshopScreen();
+      });
+      card.appendChild(btn);
+      powGrid.appendChild(card);
+    }
+    powSec.appendChild(powGrid);
+    container.appendChild(powSec);
+  }
+
+  _renderStatsScreen() {
+    const st = this.saveManager.data.stats;
+    const mins = Math.floor(st.playTimeSec / 60);
+    const secs = st.playTimeSec % 60;
+    const rows = [
+      { label: t('stat_levels_done'), val: `${this.saveManager.getCompletedLevelsCount()} / ${TOTAL_LEVELS}` },
+      { label: t('stat_stars'), val: `${this.saveManager.getTotalStars()} / ${MAX_STARS}` },
+      { label: t('stat_total_score'), val: String(st.totalScore) },
+      { label: t('stat_max_combo'), val: `x${st.highestCombo}` },
+      { label: t('stat_one_slice_clears'), val: String(st.oneSliceClears || 0) },
+      { label: t('stat_slices'), val: String(st.totalSlices) },
+      { label: t('stat_shattered'), val: String(st.crystalsShattered) },
+      { label: t('stat_ice_broken'), val: String(st.iceBroken) },
+      { label: t('stat_playtime'), val: `${mins}m ${String(secs).padStart(2, '0')}s` },
+    ];
+
+    const grid = document.getElementById('stats-grid');
+    grid.innerHTML = rows
+      .map(
+        (r) => `
+      <div class="stat-tile">
+        <span class="stat-label">${r.label}</span>
+        <span class="stat-val tabular-nums">${r.val}</span>
+      </div>
+    `
+      )
+      .join('');
+  }
+
+  _renderAchievementsScreen() {
+    const lang = getLanguage();
+    const unlockedSet = new Set(this.saveManager.data.achievements);
+    document.getElementById('achievements-count').textContent = `${unlockedSet.size} / ${ACHIEVEMENTS.length}`;
+
+    const list = document.getElementById('achievements-list');
+    list.innerHTML = ACHIEVEMENTS.map((a) => {
+      const unlocked = unlockedSet.has(a.id);
+      return `
+        <div class="achievement-row ${unlocked ? 'unlocked' : ''}">
+          <div class="ach-icon-box" aria-hidden="true">${unlocked ? '★' : '◆'}</div>
+          <div class="ach-body">
+            <div class="ach-title">${lang === 'en' ? a.titleEn : a.titleTr}</div>
+            <div class="ach-desc">${lang === 'en' ? a.descEn : a.descTr}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  _renderSettingsScreen() {
+    const s = this.saveManager.data.settings;
+    const container = document.getElementById('settings-sections');
+    container.innerHTML = `
+      <div class="settings-card">
+        <h3 class="workshop-section-title">${t('setting_audio')}</h3>
+        <div class="settings-row">
+          <label class="settings-label" for="set-master-vol">${t('setting_master_vol')}</label>
+          <input id="set-master-vol" type="range" class="range-input" min="0" max="100" value="${Math.round(
+            s.masterVolume * 100
+          )}" />
+        </div>
+        <div class="settings-row">
+          <label class="settings-label" for="set-sfx-vol">${t('setting_sfx_vol')}</label>
+          <input id="set-sfx-vol" type="range" class="range-input" min="0" max="100" value="${Math.round(
+            s.sfxVolume * 100
+          )}" />
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">${t('setting_ambient')}</span>
+          <button type="button" id="set-toggle-ambient" class="toggle-btn ${s.ambientEnabled ? 'on' : ''}">${
+            s.ambientEnabled ? t('on') : t('off')
+          }</button>
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <h3 class="workshop-section-title">${t('setting_visuals')}</h3>
+        <div class="settings-row">
+          <span class="settings-label">${t('setting_language')}</span>
+          <div class="lang-switch">
+            <button type="button" id="set-lang-tr" class="lang-btn ${s.language === 'tr' ? 'active' : ''}">TR</button>
+            <button type="button" id="set-lang-en" class="lang-btn ${s.language === 'en' ? 'active' : ''}">EN</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">${t('setting_shake')}</span>
+          <button type="button" id="set-toggle-shake" class="toggle-btn ${s.screenShake ? 'on' : ''}">${
+            s.screenShake ? t('on') : t('off')
+          }</button>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">${t('setting_reduce_motion')}</span>
+          <button type="button" id="set-toggle-motion" class="toggle-btn ${s.reduceMotion ? 'on' : ''}">${
+            s.reduceMotion ? t('on') : t('off')
+          }</button>
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <h3 class="workshop-section-title">${t('setting_backup')}</h3>
+        <div class="backup-actions">
+          <button type="button" id="btn-export-save" class="btn-metal">${t('setting_export')}</button>
+          <label class="btn-metal" style="cursor:pointer;">
+            <span>${t('setting_import')}</span>
+            <input type="file" id="input-import-save" accept="application/json,.json" style="display:none;" />
+          </label>
+          <button type="button" id="btn-reset-save" class="btn-danger-outline">${t('setting_reset')}</button>
+        </div>
+        <p class="settings-sub" id="settings-feedback"></p>
+      </div>
+    `;
+
+    document.getElementById('set-master-vol').addEventListener('input', (e) => {
+      s.masterVolume = Number(e.target.value) / 100;
+      this.audio.setVolumes({ masterVolume: s.masterVolume });
+      this.saveManager.save();
+    });
+    document.getElementById('set-sfx-vol').addEventListener('input', (e) => {
+      s.sfxVolume = Number(e.target.value) / 100;
+      this.audio.setVolumes({ sfxVolume: s.sfxVolume });
+      this.saveManager.save();
+    });
+    document.getElementById('set-toggle-ambient').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      s.ambientEnabled = !s.ambientEnabled;
+      this.audio.setVolumes({ ambientEnabled: s.ambientEnabled });
+      this.saveManager.save();
+      this._renderSettingsScreen();
+    });
+    document.getElementById('set-lang-tr').addEventListener('click', () => {
+      this._switchLanguage('tr');
+      this._renderSettingsScreen();
+    });
+    document.getElementById('set-lang-en').addEventListener('click', () => {
+      this._switchLanguage('en');
+      this._renderSettingsScreen();
+    });
+    document.getElementById('set-toggle-shake').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      s.screenShake = !s.screenShake;
+      this.renderer.setPreferences({ screenShake: s.screenShake });
+      this.saveManager.save();
+      this._renderSettingsScreen();
+    });
+    document.getElementById('set-toggle-motion').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      s.reduceMotion = !s.reduceMotion;
+      this.bgPhysics.setReduceMotion(s.reduceMotion);
+      this.vfx.setReduceMotion(s.reduceMotion);
+      this.saveManager.save();
+      this._renderSettingsScreen();
+    });
+
+    document.getElementById('btn-export-save').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      const json = this.saveManager.exportBackupJSON();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'turgut_prisma_slice_backup_v1.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      document.getElementById('settings-feedback').textContent = t('export_done');
+    });
+
+    document.getElementById('input-import-save').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const ok = this.saveManager.importBackupJSON(String(reader.result || ''));
+        if (ok) {
+          this._initPreferences();
+          this._renderSettingsScreen();
+          document.getElementById('settings-feedback').textContent = t('backup_success');
+        } else {
+          document.getElementById('settings-feedback').textContent = t('backup_error');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    document.getElementById('btn-reset-save').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._openConfirm(t('reset_confirm_title'), t('reset_confirm_msg'), () => {
+        this.saveManager.resetAll();
+        this._initPreferences();
+        this.currentLevelId = 1;
+        this._renderSettingsScreen();
+      });
+    });
+  }
+
+  // =========================================================================
+  // HELPERS
+  // =========================================================================
+  _switchLanguage(lang) {
+    this.audio.playMenuClick();
+    this.saveManager.data.settings.language = lang;
+    this.saveManager.save();
+    setLanguage(lang);
+    applyDomTranslations();
+    this._updateLangButtons();
+    this._refreshTitleSummary();
+  }
+
+  _updateLangButtons() {
+    const lang = getLanguage();
+    document.getElementById('btn-lang-tr').classList.toggle('active', lang === 'tr');
+    document.getElementById('btn-lang-en').classList.toggle('active', lang === 'en');
+  }
+
+  _toggleMute() {
+    const s = this.saveManager.data.settings;
+    s.muted = !s.muted;
+    this.audio.setVolumes({ muted: s.muted });
+    this.saveManager.save();
+    this._updateMuteIcons();
+    if (!s.muted) this.audio.playMenuClick();
+  }
+
+  _updateMuteIcons() {
+    const muted = this.saveManager.data.settings.muted;
+    const svgOn = `<path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />`;
+    const svgOff = `<path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" /><line x1="23" y1="9" x2="17" y2="15" stroke="#F43F5E" stroke-width="2" stroke-linecap="round" /><line x1="17" y1="9" x2="23" y2="15" stroke="#F43F5E" stroke-width="2" stroke-linecap="round" />`;
+    document.getElementById('title-mute-icon').innerHTML = muted ? svgOff : svgOn;
+    document.getElementById('hud-mute-icon').innerHTML = muted ? svgOff : svgOn;
+  }
+
+  _showModal(modalId) {
+    const backdrop = document.getElementById('modal-backdrop');
+    backdrop.classList.remove('hidden');
+    backdrop.querySelectorAll('.modal-card').forEach((m) => m.classList.add('hidden'));
+    document.getElementById(modalId).classList.remove('hidden');
+  }
+
+  _hideAllModals() {
+    const backdrop = document.getElementById('modal-backdrop');
+    backdrop.classList.add('hidden');
+    backdrop.querySelectorAll('.modal-card').forEach((m) => m.classList.add('hidden'));
+  }
+
+  _openConfirm(title, message, onConfirm) {
+    this.confirmCallback = onConfirm;
+    document.getElementById('confirm-title').textContent = title;
+    document.getElementById('confirm-message').textContent = message;
+    this._showModal('modal-confirm');
+  }
+
+  _showAchievementToast({ kicker, title }) {
+    const container = document.getElementById('achievement-toast-container');
+    while (container.children.length >= 3 && container.firstElementChild) {
+      container.firstElementChild.remove();
+    }
+    const el = document.createElement('div');
+    el.className = 'ach-toast';
+    el.innerHTML = `
+      <div class="ach-icon-box" aria-hidden="true">★</div>
+      <div>
+        <div class="ach-toast-kicker">${kicker}</div>
+        <div class="ach-toast-title">${title}</div>
+      </div>
+    `;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3600);
+  }
+
+  // =========================================================================
+  // OFFLINE PWA & INSTALL INFRASTRUCTURE
+  // =========================================================================
+  _initPWA() {
+    if (typeof window === 'undefined') return;
+
+    this.isStandalonePWA =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true;
+
+    const ua = (window.navigator.userAgent || '').toLowerCase();
+    this.isIOSDevice = /iphone|ipad|ipod/.test(ua);
+
+    const installBtn = document.getElementById('btn-install-pwa');
+    const installLabel = document.getElementById('btn-install-pwa-label');
+    const offlinePill = document.getElementById('offline-status-pill');
+
+    const syncInstallButton = () => {
+      if (!installBtn) return;
+      if (this.isStandalonePWA) {
+        installBtn.classList.add('hidden');
+        return;
+      }
+      if (this.deferredInstallPrompt) {
+        if (installLabel) installLabel.textContent = t('install_app');
+        installBtn.classList.remove('hidden');
+      } else if (this.isIOSDevice) {
+        if (installLabel) installLabel.textContent = t('install_ios_btn');
+        installBtn.classList.remove('hidden');
+      } else {
+        installBtn.classList.add('hidden');
+      }
+    };
+
+    const syncOnlineStatus = () => {
+      if (!offlinePill) return;
+      const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      offlinePill.classList.toggle('hidden', isOnline);
+    };
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this.deferredInstallPrompt = e;
+      syncInstallButton();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      this.isStandalonePWA = true;
+      this.deferredInstallPrompt = null;
+      syncInstallButton();
+    });
+
+    window.addEventListener('online', syncOnlineStatus);
+    window.addEventListener('offline', syncOnlineStatus);
+    syncOnlineStatus();
+    syncInstallButton();
+
+    if (installBtn) {
+      installBtn.addEventListener('click', async () => {
+        this.audio.playMenuClick();
+        if (this.deferredInstallPrompt) {
+          this.deferredInstallPrompt.prompt();
+          try {
+            const { outcome } = await this.deferredInstallPrompt.userChoice;
+            if (outcome === 'accepted') {
+              this.isStandalonePWA = true;
+              this.deferredInstallPrompt = null;
+            }
+          } catch {
+            // Ignore cancelled prompt errors
+          }
+          syncInstallButton();
+        } else if (this.isIOSDevice) {
+          this._showModal('modal-ios-install');
+        }
+      });
+    }
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+          // Safe fallback if SW registration is blocked by sandboxed iframe
+        });
+      });
+    }
+  }
+}
+
+// Initialize app on DOMContentLoaded (or immediately if module executes after parse)
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => {
+    window.__prismaApp = new PrismaSliceApp();
+  });
+} else {
+  window.__prismaApp = new PrismaSliceApp();
+}
