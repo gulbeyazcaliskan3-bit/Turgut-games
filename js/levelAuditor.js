@@ -233,6 +233,7 @@ export function auditLevel(level) {
   const queue = [[]];
   const visitedStates = new Set();
   let bestAttempt = null;
+  let bestSolved = null;
   let expansions = 0;
   const MAX_EXPANSIONS = 135;
 
@@ -242,7 +243,7 @@ export function auditLevel(level) {
 
     const res = runSequence(level, seq, 3200, 5400);
     if (res.solved) {
-      return {
+      const candidate = {
         levelId: level.id,
         nameEn: level.nameEn,
         solved: true,
@@ -253,6 +254,13 @@ export function auditLevel(level) {
         starScores: level.starScores,
         remainingTargets: 0,
       };
+      if (candidate.stars >= 3) {
+        return candidate;
+      }
+      if (!bestSolved || candidate.score > bestSolved.score) {
+        bestSolved = candidate;
+      }
+      continue;
     }
 
     if (!bestAttempt || res.remaining < bestAttempt.remaining) {
@@ -274,6 +282,10 @@ export function auditLevel(level) {
     for (const c of cands) {
       queue.push([...seq, { a: c.a, b: c.b }]);
     }
+  }
+
+  if (bestSolved) {
+    return bestSolved;
   }
 
   return {

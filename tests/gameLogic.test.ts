@@ -12,6 +12,7 @@ import {
   toConvexParts,
 } from '../js/sliceMath';
 import {
+  BASE_SIM_SPEED,
   CHAMBER_BOUNDS,
   CRYSTAL_COLORS,
   FRUIT_THEME_PALETTES,
@@ -360,5 +361,28 @@ test('SaveManager persists Single-Slice Mastery (+20 Dust first, +8 repeat) and 
   assert.equal(repeat.isNewOneSliceMaster, false);
   assert.equal(repeat.oneSliceDust, 8);
   assert.equal(sm.data.stats.oneSliceClears, 1);
+});
+
+test('Play Store readiness: BASE_SIM_SPEED pacing, haptics persistence, and manifest store flags', async () => {
+  assert.ok(BASE_SIM_SPEED >= 0.75 && BASE_SIM_SPEED <= 0.92, `Expected deliberate BASE_SIM_SPEED in [0.75, 0.92], got ${BASE_SIM_SPEED}`);
+
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+  };
+  const sm = new SaveManager(mockStorage as unknown as null);
+  assert.equal(sm.data.settings.haptics, true);
+  sm.data.settings.haptics = false;
+  sm.save();
+
+  const reloaded = new SaveManager(mockStorage as unknown as null);
+  assert.equal(reloaded.data.settings.haptics, false);
+
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const manifestRaw = fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.json'), 'utf8');
+  const manifest = JSON.parse(manifestRaw);
+  assert.equal(manifest.prefer_related_applications, false);
 });
 

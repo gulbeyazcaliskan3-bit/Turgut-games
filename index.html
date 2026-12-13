@@ -28,7 +28,7 @@
     <!-- 1. TURGUT GAMES CINEMATIC STUDIO INTRO -->
     <section id="screen-intro" class="screen screen--intro active" aria-label="Turgut Games Studio Intro">
       <div class="intro-stage">
-        <div class="intro-crest" aria-hidden="true">
+        <div class="intro-crest" id="intro-emblem-gate" role="button" tabindex="0" aria-label="Turgut Games Logo">
           <svg viewBox="0 0 120 120" class="intro-svg">
             <defs>
               <linearGradient id="tg-gold" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -48,7 +48,7 @@
             <line x1="60" y1="8" x2="60" y2="112" stroke="rgba(252, 211, 77, 0.55)" stroke-width="1" />
           </svg>
         </div>
-        <h1 class="intro-wordmark">TURGUT GAMES</h1>
+        <h1 class="intro-wordmark" id="intro-wordmark-gate" role="button" tabindex="0">TURGUT GAMES</h1>
         <p class="intro-subline" data-i18n="intro_presents">INTERACTIVE PHYSICS DIVISION</p>
       </div>
       <button id="btn-skip-intro" type="button" class="btn-ghost-subtle intro-skip" data-i18n="skip_intro">Geç</button>
@@ -79,7 +79,7 @@
 
       <div class="title-shell">
         <div class="title-top-row">
-          <div class="studio-mark">
+          <div class="studio-mark" id="studio-mark-gate">
             <svg viewBox="0 0 28 28" class="studio-mark-icon" aria-hidden="true">
               <polygon points="14,2 25,8 25,20 14,26 3,20 3,8" fill="none" stroke="#F59E0B" stroke-width="1.8" />
               <line x1="14" y1="2" x2="14" y2="26" stroke="#F59E0B" stroke-width="1.2" opacity="0.6" />
@@ -108,7 +108,7 @@
         </div>
 
         <main class="title-hero">
-          <div class="title-emblem-lockup">
+          <div class="title-emblem-lockup" id="title-emblem-gate" role="button" tabindex="0" aria-label="Turgut Games Prisma Slice Logo">
             <svg viewBox="0 0 96 96" class="title-prism-svg" aria-hidden="true">
               <defs>
                 <linearGradient id="prism-amber" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -197,7 +197,10 @@
         <footer class="title-footer">
           <p class="controls-hint controls-hint--pc" data-i18n="controls_hint">Sürükle: Kes · 1/2/3: Güçlendirmeler · R: Yeniden Başlat · P: Duraklat</p>
           <p class="controls-hint controls-hint--touch" data-i18n="controls_hint_touch">Parmağınla Kaydır: Kristali Kes · Alt Bar: Güçlendirmeler</p>
-          <p class="studio-copyright">© 2026 Turgut Games — v1.3.0 Offline</p>
+          <p class="studio-copyright" id="footer-version-gate" role="button" tabindex="0">
+            © 2026 Turgut Games — v1.5.0 ·
+            <button type="button" id="btn-footer-privacy" class="footer-legal-link" data-i18n="footer_privacy_link">Gizlilik Politikası</button>
+          </p>
         </footer>
       </div>
     </section>
@@ -268,9 +271,173 @@
             <span data-i18n="back">Geri</span>
           </button>
           <h2 class="panel-title" data-i18n="settings_title">AYARLAR &amp; YEDEKLEME</h2>
-          <div class="panel-meta">v1.3.0</div>
+          <div class="panel-meta" id="settings-version-gate" role="button" tabindex="0">v1.5.0</div>
         </header>
         <div class="settings-sections" id="settings-sections"></div>
+      </div>
+    </section>
+
+    <!-- 4B. HIDDEN LIVE-OPS & NO-CODE STUDIO (Activated solely via 5-tap logo gate) -->
+    <section id="screen-admin" class="screen screen--panel screen--admin" aria-label="Live-Ops Stüdyosu">
+      <div class="admin-shell">
+        <header class="admin-header">
+          <div class="admin-header-left">
+            <button type="button" id="btn-admin-exit" class="btn-back" aria-label="Oyuna Dön">
+              <svg viewBox="0 0 24 24" class="ui-svg" aria-hidden="true"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              <span>Oyuna Dön</span>
+            </button>
+            <div>
+              <h2 class="admin-title">TURGUT GAMES · LIVE-OPS STÜDYO</h2>
+              <div class="admin-sub-meta">
+                <span id="admin-persistence-badge" class="admin-badge badge-disk">Depolama Kontrol Ediliyor</span>
+                <span id="admin-revision-label" class="admin-revision tabular-nums">Revizyon #1</span>
+              </div>
+            </div>
+          </div>
+          <div class="admin-header-right">
+            <div class="admin-tabs" role="tablist" aria-label="Yönetim Sekmeleri">
+              <button type="button" class="admin-tab-btn active" role="tab" data-admin-tab="economy">Hız &amp; Ekonomi</button>
+              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="players">Oyuncu ID Yönetimi</button>
+              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="editor">Kodsuz Bölüm Stüdyosu</button>
+            </div>
+            <button type="button" id="btn-admin-lock" class="btn-danger-outline admin-btn-sm">Oturumu Kilitle</button>
+          </div>
+        </header>
+
+        <div id="admin-global-status" class="admin-status-bar hidden" role="status" aria-live="polite"></div>
+
+        <!-- TAB 1: ECONOMY, GAME SPEED & BACKUP -->
+        <div id="admin-pane-economy" class="admin-tab-pane">
+          <div class="admin-two-col">
+            <div class="admin-card">
+              <h3 class="workshop-section-title">Global Oyun Hızı</h3>
+              <p class="admin-muted-note">Tüm bölümlerde kristal düşüş ve fizik hızını canlı ayarlar (0.45x – 1.40x).</p>
+              <div class="admin-speed-row">
+                <input id="admin-speed-slider" type="range" class="range-input" min="0.45" max="1.40" step="0.01" value="0.84" />
+                <span id="admin-speed-val" class="admin-speed-readout tabular-nums">0.84x</span>
+              </div>
+              <div class="admin-btn-row">
+                <button type="button" class="btn-metal admin-btn-sm" data-speed-preset="0.70">Ağır (0.70x)</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-speed-preset="0.84">Standart (0.84x)</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-speed-preset="1.00">Hızlı (1.00x)</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-speed-preset="1.20">Turbo (1.20x)</button>
+              </div>
+            </div>
+
+            <div class="admin-card">
+              <h3 class="workshop-section-title">Render Uyku Koruması &amp; Yedekleme</h3>
+              <p class="admin-muted-note">
+                Render üzerinde kalıcı PostgreSQL (DATABASE_URL) bağlıysa veriler sunucu uyuduğunda da asla silinmez.
+                Ek güvenlik için tek tıkla tam yedek alabilir veya geri yükleyebilirsiniz.
+              </p>
+              <div class="admin-btn-row">
+                <button type="button" id="btn-admin-backup-export" class="btn-metal admin-btn-sm">Tam Yedeği İndir (JSON)</button>
+                <label class="btn-metal admin-btn-sm" style="cursor:pointer;">
+                  <span>Yedekten Geri Yükle</span>
+                  <input type="file" id="input-admin-backup-import" accept="application/json,.json" style="display:none;" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="admin-card">
+            <div class="admin-card-head">
+              <h3 class="workshop-section-title">Mağaza ve Güçlendirme Dust Fiyatları</h3>
+              <button type="button" id="btn-admin-save-economy" class="btn-primary-gold admin-btn-md">Değişiklikleri Canlı Yayınla</button>
+            </div>
+            <div id="admin-prices-grid" class="admin-prices-grid"></div>
+          </div>
+        </div>
+
+        <!-- TAB 2: PLAYER ID MANAGEMENT -->
+        <div id="admin-pane-players" class="admin-tab-pane hidden">
+          <div class="admin-card">
+            <div class="admin-players-toolbar">
+              <input id="admin-player-search" type="search" class="admin-input admin-search-input" placeholder="Oyuncu ID (TG-...) veya takma ad ara..." />
+              <span id="admin-players-count" class="admin-revision tabular-nums">0 Oyuncu</span>
+              <button type="button" id="btn-admin-players-refresh" class="btn-metal admin-btn-sm">Listeyi Yenile</button>
+            </div>
+            <div id="admin-players-list" class="admin-players-list"></div>
+          </div>
+        </div>
+
+        <!-- TAB 3: NO-CODE DRAG & DROP CHAMBER STUDIO -->
+        <div id="admin-pane-editor" class="admin-tab-pane hidden">
+          <div class="admin-editor-topbar">
+            <div class="admin-editor-select-group">
+              <label for="admin-editor-level-select" class="admin-inline-label">Bölüm Seç:</label>
+              <select id="admin-editor-level-select" class="admin-input admin-level-select"></select>
+              <button type="button" id="btn-editor-new-level" class="btn-metal admin-btn-sm">+ Yeni Bölüm</button>
+              <button type="button" id="btn-editor-delete-level" class="btn-danger-outline admin-btn-sm">Sıfırla / Sil</button>
+            </div>
+            <div class="admin-editor-action-group">
+              <button type="button" id="btn-editor-test" class="btn-metal admin-btn-sm">Canlı Test Et</button>
+              <button type="button" id="btn-editor-publish" class="btn-primary-gold admin-btn-md">Canlı Yayınla</button>
+            </div>
+          </div>
+
+          <div class="admin-editor-workspace">
+            <!-- Left Palette -->
+            <aside class="admin-card admin-editor-palette">
+              <h3 class="workshop-section-title">Parça Paleti</h3>
+              <div class="admin-prop-row">
+                <label for="palette-crystal-shape">Kristal Şekli</label>
+                <select id="palette-crystal-shape" class="admin-input">
+                  <option value="hex">Altıgen</option>
+                  <option value="dia">Elmas</option>
+                  <option value="tri">Üçgen</option>
+                  <option value="pent">Beşgen</option>
+                  <option value="star">Yıldız</option>
+                  <option value="bar">Uzun Çubuk</option>
+                </select>
+              </div>
+              <div class="admin-prop-row">
+                <label for="palette-crystal-color">Renk</label>
+                <select id="palette-crystal-color" class="admin-input">
+                  <option value="amber">Kehribar (Sarı)</option>
+                  <option value="cyan">Safir (Mavi)</option>
+                  <option value="emerald">Zümrüt (Yeşil)</option>
+                  <option value="ruby">Yakut (Kırmızı)</option>
+                  <option value="violet">Ametist (Mor)</option>
+                </select>
+              </div>
+              <label class="admin-checkbox-row">
+                <input type="checkbox" id="palette-crystal-resonance" />
+                <span>Rezonans Kristali</span>
+              </label>
+
+              <div class="admin-palette-buttons">
+                <button type="button" class="btn-primary-gold admin-btn-sm" data-add-piece="crystal">+ Kristal Ekle</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="steel">+ Çelik Duvar</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="ice">+ Buz Blok</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="encased_ice">+ Kristalli Buz</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="splitter">+ Kama Prizma</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="bumper">+ Yükseltici</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="portal">+ Portal Çifti</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="wind">+ Rüzgar Alanı</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="gravity_zone">+ Ters Yerçekimi</button>
+                <button type="button" class="btn-metal admin-btn-sm" data-add-piece="tint">+ Renk Merceği</button>
+              </div>
+            </aside>
+
+            <!-- Center Interactive Arena Canvas -->
+            <div class="admin-editor-stage">
+              <div id="admin-editor-test-hud" class="admin-editor-test-hud hidden tabular-nums">CANLI TEST</div>
+              <canvas id="admin-editor-canvas" data-testid="admin-editor-canvas" width="900" height="640"></canvas>
+              <p class="admin-muted-note admin-canvas-hint">
+                Parçaları sürükleyip bırakarak konumlandırın. "Canlı Test Et" ile bölümü hemen keserek deneyebilirsiniz.
+              </p>
+            </div>
+
+            <!-- Right Inspector -->
+            <aside class="admin-card admin-editor-inspector">
+              <h3 class="workshop-section-title">Bölüm Özellikleri</h3>
+              <div id="admin-editor-level-props" class="admin-props-stack"></div>
+              <h3 class="workshop-section-title" style="margin-top: 12px;">Seçili Parça</h3>
+              <div id="admin-editor-selected-props" class="admin-props-stack"></div>
+            </aside>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -491,6 +658,39 @@
           <p data-i18n="install_ios_step2">2. Aşağı kaydırıp "Ana Ekrana Ekle" seçeneğini seçin.</p>
         </div>
         <button type="button" id="btn-ios-install-close" class="btn-primary-gold" data-i18n="close">Kapat</button>
+      </div>
+
+      <!-- Privacy Policy & Play Store Data Safety Dialog -->
+      <div id="modal-privacy" class="modal-card modal-card--wide hidden">
+        <h2 class="modal-title" data-i18n="privacy_modal_title">GİZLİLİK VE VERİ GÜVENLİĞİ</h2>
+        <p class="modal-subtitle" data-i18n="privacy_modal_sub">Turgut Games · PRISMA SLICE v1.5.0 (Google Play Uyumlu)</p>
+        <div class="ios-install-steps privacy-list">
+          <p data-i18n="privacy_point_1"></p>
+          <p data-i18n="privacy_point_2"></p>
+          <p data-i18n="privacy_point_3"></p>
+        </div>
+        <button type="button" id="btn-privacy-close" class="btn-primary-gold" data-i18n="close">Kapat</button>
+      </div>
+
+      <!-- Hidden 5-Tap Admin Gate Modal -->
+      <div id="modal-admin-gate" class="modal-card hidden">
+        <h2 class="modal-title" id="admin-gate-title">TURGUT GAMES · GİZLİ YÖNETİM</h2>
+        <p class="modal-subtitle" id="admin-gate-subtitle">Yönetici şifrenizi girerek Live-Ops stüdyosunu açın.</p>
+        <form id="form-admin-gate" class="admin-gate-form">
+          <div class="admin-prop-row">
+            <label for="input-admin-passcode">Yönetici Şifresi</label>
+            <input type="password" id="input-admin-passcode" class="admin-input" autocomplete="current-password" required minlength="4" maxlength="128" />
+          </div>
+          <div id="admin-setup-confirm-wrap" class="admin-prop-row hidden">
+            <label for="input-admin-passcode-confirm">Şifre Tekrar</label>
+            <input type="password" id="input-admin-passcode-confirm" class="admin-input" autocomplete="new-password" minlength="4" maxlength="128" />
+          </div>
+          <p id="admin-gate-error" class="admin-gate-error" role="alert"></p>
+          <div class="modal-actions-row">
+            <button type="button" id="btn-admin-gate-cancel" class="btn-metal">İptal</button>
+            <button type="submit" id="btn-admin-gate-submit" class="btn-primary-gold">Stüdyoyu Aç</button>
+          </div>
+        </form>
       </div>
     </div>
 

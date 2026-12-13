@@ -5,6 +5,7 @@
  */
 
 import {
+  BASE_SIM_SPEED,
   CHAPTERS,
   COMBO_WINDOW_MS,
   CRYSTAL_COLORS,
@@ -29,6 +30,8 @@ import { PhysicsEngine } from './physicsEngine.js';
 import { Renderer } from './renderer.js';
 import { BackgroundCanvas } from './backgroundCanvas.js';
 import { getComboTier } from './resonanceEngine.js';
+import { LiveClient } from './liveClient.js';
+import { AdminStudio } from './adminStudio.js';
 
 class PrismaSliceApp {
   constructor() {
@@ -73,9 +76,15 @@ class PrismaSliceApp {
     });
 
     // State Machine: 'intro' | 'loading' | 'title' | 'playing' | 'paused' | 'gameover'
+    this.liveClient = new LiveClient();
+    this.liveClient.onConfigChanged = () => this._onLiveConfigUpdated();
+
     this.state = 'intro';
     this.activeSubScreen = null; // 'levels' | 'workshop' | 'stats' | 'achievements' | 'settings'
-    this.currentLevelId = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+    this.currentLevelId = Math.min(
+      this.liveClient.getTotalLevelsCount(),
+      this.saveManager.data.highestUnlockedLevel || 1
+    );
     this.selectedChapter = Math.ceil(this.currentLevelId / 5);
 
     this.gameRafId = null;
@@ -115,9 +124,32 @@ class PrismaSliceApp {
 
     this._initPreferences();
     this._bindDomEvents();
+    this.adminStudio = new AdminStudio(this);
     this._initPWA();
     this._bindResizeObserver();
     this._bootSequence();
+    this._syncWithLiveServer();
+  }
+
+  async _syncWithLiveServer() {
+    await this.liveClient.fetchLiveConfig();
+    const res = await this.liveClient.syncPlayer(this.saveManager);
+    this._onLiveConfigUpdated();
+    return res;
+  }
+
+  _onLiveConfigUpdated() {
+    if (this.state === 'title' && !this.activeSubScreen) {
+      this._refreshTitleSummary();
+    } else if (this.activeSubScreen === 'levels') {
+      this._renderLevelsScreen();
+    } else if (this.activeSubScreen === 'workshop') {
+      this._renderWorkshopScreen();
+    } else if (this.activeSubScreen === 'stats') {
+      this._renderStatsScreen();
+    } else if (this.state === 'playing') {
+      this._syncPowerupHud();
+    }
   }
 
   _initPreferences() {
@@ -171,7 +203,10 @@ class PrismaSliceApp {
     document.getElementById('btn-play').addEventListener('click', (e) => {
       e.currentTarget.blur();
       this.audio.playMenuClick();
-      const targetLevel = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+      const targetLevel = Math.min(
+        this.liveClient.getTotalLevelsCount(),
+        this.saveManager.data.highestUnlockedLevel || 1
+      );
       this.startLevel(targetLevel);
     });
 
@@ -255,7 +290,8 @@ class PrismaSliceApp {
     document.getElementById('btn-victory-next').addEventListener('click', (e) => {
       e.currentTarget.blur();
       this.audio.playMenuClick();
-      const nextId = this.currentLevelId < TOTAL_LEVELS ? this.currentLevelId + 1 : 1;
+      const totalLvls = this.liveClient.getTotalLevelsCount();
+      const nextId = this.currentLevelId < totalLvls ? this.currentLevelId + 1 : 1;
       this.startLevel(nextId);
     });
     document.getElementById('btn-victory-replay').addEventListener('click', () => {
@@ -304,12 +340,38 @@ class PrismaSliceApp {
       });
     }
 
+    // Privacy Policy & Store Data Safety modal
+    const footerPrivacyBtn = document.getElementById('btn-footer-privacy');
+    if (footerPrivacyBtn) {
+      footerPrivacyBtn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this._showModal('modal-privacy');
+      });
+    }
+    const privacyCloseBtn = document.getElementById('btn-privacy-close');
+    if (privacyCloseBtn) {
+      privacyCloseBtn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this._hideAllModals();
+      });
+    }
+
     // Canvas Pointer Slicing & Chroma Targeting
     this._bindCanvasPointerEvents();
 
-    // Keyboard Shortcuts
+    // Keyboard Shortcuts & Focus Live Sync
     window.addEventListener('keydown', (e) => this._handleKeyDown(e));
     window.addEventListener('blur', () => this._clearInputState());
+    window.addEventListener('focus', () => {
+      if (!this.adminStudio?.isOpen && this.state !== 'playing') {
+        this._syncWithLiveServer();
+      }
+    });
+    window.addEventListener('online', () => {
+      if (!this.adminStudio?.isOpen) {
+        this._syncWithLiveServer();
+      }
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this._clearInputState();
     });
@@ -329,7 +391,10 @@ class PrismaSliceApp {
       if (this.chromaTargeting) {
         const hitCrystal = this.physics.findCrystalAtPoint(pt);
         if (hitCrystal) {
-          const res = this.saveManager.buyAndConsumePowerup('chroma', INGAME_POWERUP_DUST_COST);
+          const res = this.saveManager.buyAndConsumePowerup(
+            'chroma',
+            this.liveClient.getIngamePowerupCost()
+          );
           if (!res.ok) {
             this._setChromaMode(false);
             return;
@@ -480,7 +545,17 @@ class PrismaSliceApp {
   }
 
   _handleKeyDown(e) {
-    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+    if (this.adminStudio?.isOpen) {
+      return;
+    }
+    if (
+      e.target &&
+      (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')
+    ) {
+      return;
+    }
+    const modalBackdrop = document.getElementById('modal-backdrop');
+    if (modalBackdrop && !modalBackdrop.classList.contains('hidden')) {
       return;
     }
 
@@ -488,7 +563,10 @@ class PrismaSliceApp {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         this.audio.playMenuClick();
-        const targetLevel = Math.min(TOTAL_LEVELS, this.saveManager.data.highestUnlockedLevel || 1);
+        const targetLevel = Math.min(
+          this.liveClient.getTotalLevelsCount(),
+          this.saveManager.data.highestUnlockedLevel || 1
+        );
         this.startLevel(targetLevel);
       }
       return;
@@ -552,7 +630,8 @@ class PrismaSliceApp {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       const reqLvl = Number(params.get('level'));
-      const startId = reqLvl >= 1 && reqLvl <= TOTAL_LEVELS ? reqLvl : 1;
+      const maxId = this.liveClient.getTotalLevelsCount();
+      const startId = reqLvl >= 1 && reqLvl <= maxId ? reqLvl : 1;
       this.startLevel(startId);
       return;
     }
@@ -651,8 +730,10 @@ class PrismaSliceApp {
     const completed = this.saveManager.getCompletedLevelsCount();
     const stars = this.saveManager.getTotalStars();
     const dust = this.saveManager.data.prismDust;
-    document.getElementById('summary-levels').textContent = `${completed} / ${TOTAL_LEVELS}`;
-    document.getElementById('summary-stars').textContent = `${stars} / ${MAX_STARS} ★`;
+    const totalLvls = this.liveClient.getTotalLevelsCount();
+    const maxStars = this.liveClient.getMaxStars();
+    document.getElementById('summary-levels').textContent = `${completed} / ${totalLvls}`;
+    document.getElementById('summary-stars').textContent = `${stars} / ${maxStars} ★`;
     document.getElementById('summary-dust').textContent = `${dust} Dust`;
   }
 
@@ -666,7 +747,7 @@ class PrismaSliceApp {
     this._setChromaMode(false);
     this._clearInputState();
 
-    const lvl = LEVELS.find((l) => l.id === levelId) || LEVELS[0];
+    const lvl = this.liveClient.getLevelById(levelId);
     this.currentLevelId = lvl.id;
     this.particles.clear();
     this.vfx.clear();
@@ -712,7 +793,8 @@ class PrismaSliceApp {
       const rawDt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
-      let simDt = rawDt;
+      const baseSimSpeed = this.liveClient.getGameSpeed();
+      let simDt = rawDt * baseSimSpeed;
 
       if (this.finalCutState.active) {
         this.slowMoState.remaining = 0;
@@ -720,7 +802,7 @@ class PrismaSliceApp {
         this.finalCutState.elapsed += rawDt;
         const progress = Math.min(1, this.finalCutState.elapsed / this.finalCutState.duration);
         this.vfx.setFinalCut(true, this.finalCutState.x, this.finalCutState.y, progress);
-        simDt = rawDt * 0.24;
+        simDt = rawDt * 0.22;
 
         // Gentle slow-motion physics glide
         this.accumulator += simDt * 1000;
@@ -749,7 +831,7 @@ class PrismaSliceApp {
         if (this.slowMoState.remaining > 0) {
           this.slowMoState.remaining = Math.max(0, this.slowMoState.remaining - rawDt);
           const timeScale = this.slowMoState.remaining > 0 ? this.slowMoState.factor : 1;
-          simDt = rawDt * timeScale;
+          simDt = rawDt * baseSimSpeed * timeScale;
           const intensity =
             this.slowMoState.duration > 0
               ? Math.min(1, this.slowMoState.remaining / this.slowMoState.duration)
@@ -858,6 +940,7 @@ class PrismaSliceApp {
       215
     );
     this.audio.playSlice(slicedCount, cutColors);
+    this._triggerHaptic(12);
 
     if (airSlicedCount > 0) {
       this.audio.playAirSlice();
@@ -884,6 +967,7 @@ class PrismaSliceApp {
       this.particles.spawnBurst(hitPt.x, hitPt.y, '#FB7185', 8, 0.55);
     }
     this.audio.playSteelClang();
+    this._triggerHaptic(24);
     this.renderer.addTrauma(0.18);
   }
 
@@ -930,6 +1014,7 @@ class PrismaSliceApp {
     }
 
     this.audio.playCrystalShatter(combo, color);
+    this._triggerHaptic(combo >= 2 ? [14, 22, 18] : 16);
     this.audio.setAmbientIntensity(combo);
     this.renderer.addTrauma(Math.min(0.68, 0.25 + combo * 0.06));
     this.hitstopTimer = combo >= 2 ? 0.042 : 0.025;
@@ -1051,10 +1136,12 @@ class PrismaSliceApp {
       {
         isOneSliceMaster: Boolean(summary.isOneSliceMaster),
         comboBonusDust: this.comboDustEarnedThisRun,
+        maxLevels: this.liveClient.getTotalLevelsCount(),
       }
     );
     this.achievements.evaluate();
     this._pendingVictoryReward = reward;
+    this.liveClient.syncPlayer(this.saveManager);
 
     const reduceMotion = this.saveManager.data.settings.reduceMotion;
     this.finalCutState = {
@@ -1100,7 +1187,7 @@ class PrismaSliceApp {
 
     const nextBtn = document.getElementById('btn-victory-next');
     nextBtn.textContent =
-      this.currentLevelId < TOTAL_LEVELS ? t('next_level') : t('replay');
+      this.currentLevelId < this.liveClient.getTotalLevelsCount() ? t('next_level') : t('replay');
 
     this.renderer.render(this.physics, this.dragState);
     this._stopGameLoop();
@@ -1121,12 +1208,13 @@ class PrismaSliceApp {
 
     const extraBtn = document.getElementById('btn-defeat-extra-blade');
     const hasFree = this.saveManager.data.powerups.blade > 0;
-    const canBuy = this.saveManager.data.prismDust >= INGAME_POWERUP_DUST_COST;
+    const ingameCost = this.liveClient.getIngamePowerupCost();
+    const canBuy = this.saveManager.data.prismDust >= ingameCost;
     if (hasFree) {
       extraBtn.textContent = t('use_extra_blade');
       extraBtn.classList.remove('hidden');
     } else if (canBuy) {
-      extraBtn.textContent = t('use_extra_blade_dust');
+      extraBtn.textContent = `+2 ${t('power_blade')} (${ingameCost} Dust)`;
       extraBtn.classList.remove('hidden');
     } else {
       extraBtn.classList.add('hidden');
@@ -1136,11 +1224,14 @@ class PrismaSliceApp {
   }
 
   // =========================================================================
-  // POWER-UPS & IN-GAME 50 DUST ECONOMY
+  // POWER-UPS & IN-GAME DUST ECONOMY
   // =========================================================================
   _usePowerQuake() {
     if (this.state !== 'playing') return;
-    const res = this.saveManager.buyAndConsumePowerup('quake', INGAME_POWERUP_DUST_COST);
+    const res = this.saveManager.buyAndConsumePowerup(
+      'quake',
+      this.liveClient.getIngamePowerupCost()
+    );
     if (!res.ok) return;
 
     if (res.usedDust) {
@@ -1159,7 +1250,7 @@ class PrismaSliceApp {
   _toggleChromaMode() {
     if (this.state !== 'playing') return;
     const hasFree = this.saveManager.data.powerups.chroma > 0;
-    const canBuy = this.saveManager.data.prismDust >= INGAME_POWERUP_DUST_COST;
+    const canBuy = this.saveManager.data.prismDust >= this.liveClient.getIngamePowerupCost();
     if (!this.chromaTargeting && !hasFree && !canBuy) return;
     this._setChromaMode(!this.chromaTargeting);
   }
@@ -1172,7 +1263,10 @@ class PrismaSliceApp {
 
   _usePowerExtraBlades() {
     if (this.state !== 'playing') return;
-    const res = this.saveManager.buyAndConsumePowerup('blade', INGAME_POWERUP_DUST_COST);
+    const res = this.saveManager.buyAndConsumePowerup(
+      'blade',
+      this.liveClient.getIngamePowerupCost()
+    );
     if (!res.ok) return;
 
     if (res.usedDust) {
@@ -1189,7 +1283,10 @@ class PrismaSliceApp {
   }
 
   _useExtraBladesFromDefeat() {
-    const res = this.saveManager.buyAndConsumePowerup('blade', INGAME_POWERUP_DUST_COST);
+    const res = this.saveManager.buyAndConsumePowerup(
+      'blade',
+      this.liveClient.getIngamePowerupCost()
+    );
     if (!res.ok) return;
 
     this._hideAllModals();
@@ -1264,6 +1361,7 @@ class PrismaSliceApp {
       { key: 'blade', btnId: 'btn-power-blade', countId: 'count-power-blade' },
     ];
 
+    const ingameCost = this.liveClient.getIngamePowerupCost();
     for (const sp of specs) {
       const count = p[sp.key] || 0;
       const btn = document.getElementById(sp.btnId);
@@ -1273,9 +1371,9 @@ class PrismaSliceApp {
         btn.classList.remove('buy-dust');
         btn.disabled = false;
       } else {
-        countEl.textContent = `${INGAME_POWERUP_DUST_COST} Dust`;
+        countEl.textContent = `${ingameCost} Dust`;
         btn.classList.add('buy-dust');
-        btn.disabled = dust < INGAME_POWERUP_DUST_COST;
+        btn.disabled = dust < ingameCost;
       }
     }
   }
@@ -1286,11 +1384,14 @@ class PrismaSliceApp {
   _renderLevelsScreen() {
     const lang = getLanguage();
     const save = this.saveManager.data;
-    document.getElementById('levels-total-stars').textContent = `${this.saveManager.getTotalStars()} / ${MAX_STARS} ★`;
+    const chapters = this.liveClient.getChapters();
+    const levels = this.liveClient.getLevels();
+    const maxStars = this.liveClient.getMaxStars();
+    document.getElementById('levels-total-stars').textContent = `${this.saveManager.getTotalStars()} / ${maxStars} ★`;
 
     const tabsEl = document.getElementById('chapter-tabs');
     tabsEl.innerHTML = '';
-    for (const ch of CHAPTERS) {
+    for (const ch of chapters) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.role = 'tab';
@@ -1304,13 +1405,13 @@ class PrismaSliceApp {
       tabsEl.appendChild(btn);
     }
 
-    const chapter = CHAPTERS.find((c) => c.id === this.selectedChapter) || CHAPTERS[0];
+    const chapter = chapters.find((c) => c.id === this.selectedChapter) || chapters[0];
     const gridEl = document.getElementById('levels-grid');
     gridEl.innerHTML = '';
 
-    for (const lvl of LEVELS) {
+    for (const lvl of levels) {
       if (lvl.id < chapter.range[0] || lvl.id > chapter.range[1]) continue;
-      const unlocked = lvl.id <= save.highestUnlockedLevel;
+      const unlocked = Boolean(save.unlockAllOverride) || lvl.id <= save.highestUnlockedLevel;
       const lvlSave = save.levels[lvl.id];
       const stars = lvlSave?.stars || 0;
 
@@ -1319,31 +1420,44 @@ class PrismaSliceApp {
       card.className = 'level-card';
       card.disabled = !unlocked;
 
-      const starMarkup = [1, 2, 3]
-        .map((n) => `<span class="${n <= stars ? 'earned' : ''}">★</span>`)
-        .join('');
+      const topDiv = document.createElement('div');
+      topDiv.className = 'level-card-top';
+      const numSpan = document.createElement('span');
+      numSpan.className = 'level-num';
+      numSpan.textContent = String(lvl.id).padStart(2, '0');
+      const starsSpan = document.createElement('span');
+      starsSpan.className = 'level-stars';
+      for (let n = 1; n <= 3; n++) {
+        const s = document.createElement('span');
+        if (n <= stars) s.className = 'earned';
+        s.textContent = '★';
+        starsSpan.appendChild(s);
+      }
+      topDiv.append(numSpan, starsSpan);
 
-      const masteryBadge = lvlSave?.oneSliceMaster
-        ? `<span class="level-mastery-badge">◆ ${t('one_slice_card_badge')}</span>`
-        : '';
+      const nameDiv = document.createElement('div');
+      nameDiv.className = 'level-name';
+      nameDiv.textContent = lang === 'en' ? lvl.nameEn : lvl.nameTr;
 
-      card.innerHTML = `
-        <div class="level-card-top">
-          <span class="level-num">${String(lvl.id).padStart(2, '0')}</span>
-          <span class="level-stars">${starMarkup}</span>
-        </div>
-        <div class="level-name">${lang === 'en' ? lvl.nameEn : lvl.nameTr}</div>
-        <div class="level-card-bottom">
-          <div class="level-best">${
-            unlocked
-              ? lvlSave?.bestScore
-                ? `${t('best_score')}: ${lvlSave.bestScore}`
-                : t('unlocked')
-              : t('locked')
-          }</div>
-          ${masteryBadge}
-        </div>
-      `;
+      const bottomDiv = document.createElement('div');
+      bottomDiv.className = 'level-card-bottom';
+      const bestDiv = document.createElement('div');
+      bestDiv.className = 'level-best';
+      bestDiv.textContent = unlocked
+        ? lvlSave?.bestScore
+          ? `${t('best_score')}: ${lvlSave.bestScore}`
+          : t('unlocked')
+        : t('locked');
+      bottomDiv.appendChild(bestDiv);
+
+      if (lvlSave?.oneSliceMaster) {
+        const mBadge = document.createElement('span');
+        mBadge.className = 'level-mastery-badge';
+        mBadge.textContent = `◆ ${t('one_slice_card_badge')}`;
+        bottomDiv.appendChild(mBadge);
+      }
+
+      card.append(topDiv, nameDiv, bottomDiv);
 
       if (unlocked) {
         card.addEventListener('click', () => {
@@ -1372,16 +1486,17 @@ class PrismaSliceApp {
     const themeSec = document.createElement('div');
     themeSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_block_themes')}</h3>`;
     const themeGrid = document.createElement('div');
-    themeGrid.className = 'workshop-grid';
+    themeGrid.className = 'workshop-grid workshop-grid--themes';
 
     for (const item of WORKSHOP_BLOCK_THEMES) {
-      const owned = item.cost === 0 || unlockedThemes.includes(item.id);
+      const itemCost = this.liveClient.getThemeCost(item.id, item.cost);
+      const owned = itemCost === 0 || unlockedThemes.includes(item.id);
       const equipped = equippedTheme === item.id;
       const card = document.createElement('div');
       card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
       card.dataset.themeId = item.id;
       card.innerHTML = `
-        <div class="workshop-swatch" style="background: ${item.swatch};"></div>
+        ${this._renderBlockThemePreview(item.id)}
         <div>
           <div class="workshop-item-name">${lang === 'en' ? item.nameEn : item.nameTr}</div>
           <p class="workshop-item-desc">${lang === 'en' ? item.descEn : item.descTr}</p>
@@ -1408,11 +1523,11 @@ class PrismaSliceApp {
           this._renderWorkshopScreen();
         });
       } else {
-        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
-        btn.disabled = save.prismDust < item.cost;
+        btn.textContent = `${t('unlock_for')} · ${itemCost} Dust`;
+        btn.disabled = save.prismDust < itemCost;
         btn.addEventListener('click', () => {
-          if (save.prismDust < item.cost) return;
-          save.prismDust -= item.cost;
+          if (save.prismDust < itemCost) return;
+          save.prismDust -= itemCost;
           if (!Array.isArray(save.workshop.unlockedBlockThemes)) {
             save.workshop.unlockedBlockThemes = ['crystal'];
           }
@@ -1425,6 +1540,7 @@ class PrismaSliceApp {
           this.renderer.setPreferences({ equippedBlockTheme: item.id });
           this.vfx.setBlockTheme(item.id);
           this.saveManager.save();
+          this.liveClient.syncPlayer(this.saveManager);
           this.achievements.evaluate();
           this._renderWorkshopScreen();
         });
@@ -1442,7 +1558,8 @@ class PrismaSliceApp {
     trailsGrid.className = 'workshop-grid';
 
     for (const item of WORKSHOP_TRAILS) {
-      const owned = save.workshop.unlockedTrails.includes(item.id);
+      const itemCost = this.liveClient.getTrailCost(item.id, item.cost);
+      const owned = itemCost === 0 || save.workshop.unlockedTrails.includes(item.id);
       const equipped = save.workshop.equippedTrail === item.id;
       const card = document.createElement('div');
       card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
@@ -1472,16 +1589,17 @@ class PrismaSliceApp {
           this._renderWorkshopScreen();
         });
       } else {
-        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
-        btn.disabled = save.prismDust < item.cost;
+        btn.textContent = `${t('unlock_for')} · ${itemCost} Dust`;
+        btn.disabled = save.prismDust < itemCost;
         btn.addEventListener('click', () => {
-          if (save.prismDust < item.cost) return;
+          if (save.prismDust < itemCost) return;
           this.audio.playCrystalShatter(4);
-          save.prismDust -= item.cost;
+          save.prismDust -= itemCost;
           save.workshop.unlockedTrails.push(item.id);
           save.workshop.equippedTrail = item.id;
           this.renderer.setPreferences({ equippedTrailId: item.id });
           this.saveManager.save();
+          this.liveClient.syncPlayer(this.saveManager);
           this.achievements.evaluate();
           this._renderWorkshopScreen();
         });
@@ -1499,7 +1617,8 @@ class PrismaSliceApp {
     finGrid.className = 'workshop-grid';
 
     for (const item of WORKSHOP_FINISHES) {
-      const owned = save.workshop.unlockedFinishes.includes(item.id);
+      const itemCost = this.liveClient.getFinishCost(item.id, item.cost);
+      const owned = itemCost === 0 || save.workshop.unlockedFinishes.includes(item.id);
       const equipped = save.workshop.equippedFinish === item.id;
       const card = document.createElement('div');
       card.className = `workshop-card ${equipped ? 'equipped' : ''}`;
@@ -1529,16 +1648,17 @@ class PrismaSliceApp {
           this._renderWorkshopScreen();
         });
       } else {
-        btn.textContent = `${t('unlock_for')} · ${item.cost} Dust`;
-        btn.disabled = save.prismDust < item.cost;
+        btn.textContent = `${t('unlock_for')} · ${itemCost} Dust`;
+        btn.disabled = save.prismDust < itemCost;
         btn.addEventListener('click', () => {
-          if (save.prismDust < item.cost) return;
+          if (save.prismDust < itemCost) return;
           this.audio.playCrystalShatter(4);
-          save.prismDust -= item.cost;
+          save.prismDust -= itemCost;
           save.workshop.unlockedFinishes.push(item.id);
           save.workshop.equippedFinish = item.id;
           this.renderer.setPreferences({ equippedFinishId: item.id });
           this.saveManager.save();
+          this.liveClient.syncPlayer(this.saveManager);
           this.achievements.evaluate();
           this._renderWorkshopScreen();
         });
@@ -1554,10 +1674,11 @@ class PrismaSliceApp {
     powSec.innerHTML = `<h3 class="workshop-section-title">${t('workshop_powerups')}</h3>`;
     const powGrid = document.createElement('div');
     powGrid.className = 'workshop-grid';
+    const livePowCosts = this.liveClient.getPowerupShopCosts();
     const powerSpecs = [
-      { key: 'quake', labelKey: 'power_quake', cost: POWERUP_SHOP_COSTS.quake },
-      { key: 'chroma', labelKey: 'power_chroma', cost: POWERUP_SHOP_COSTS.chroma },
-      { key: 'blade', labelKey: 'power_blade', cost: POWERUP_SHOP_COSTS.blade },
+      { key: 'quake', labelKey: 'power_quake', cost: livePowCosts.quake },
+      { key: 'chroma', labelKey: 'power_chroma', cost: livePowCosts.chroma },
+      { key: 'blade', labelKey: 'power_blade', cost: livePowCosts.blade },
     ];
     for (const ps of powerSpecs) {
       const card = document.createElement('div');
@@ -1577,6 +1698,7 @@ class PrismaSliceApp {
         save.prismDust -= ps.cost;
         save.powerups[ps.key] += 1;
         this.saveManager.save();
+        this.liveClient.syncPlayer(this.saveManager);
         this._renderWorkshopScreen();
       });
       card.appendChild(btn);
@@ -1590,9 +1712,11 @@ class PrismaSliceApp {
     const st = this.saveManager.data.stats;
     const mins = Math.floor(st.playTimeSec / 60);
     const secs = st.playTimeSec % 60;
+    const totalLvls = this.liveClient.getTotalLevelsCount();
+    const maxStars = this.liveClient.getMaxStars();
     const rows = [
-      { label: t('stat_levels_done'), val: `${this.saveManager.getCompletedLevelsCount()} / ${TOTAL_LEVELS}` },
-      { label: t('stat_stars'), val: `${this.saveManager.getTotalStars()} / ${MAX_STARS}` },
+      { label: t('stat_levels_done'), val: `${this.saveManager.getCompletedLevelsCount()} / ${totalLvls}` },
+      { label: t('stat_stars'), val: `${this.saveManager.getTotalStars()} / ${maxStars}` },
       { label: t('stat_total_score'), val: String(st.totalScore) },
       { label: t('stat_max_combo'), val: `x${st.highestCombo}` },
       { label: t('stat_one_slice_clears'), val: String(st.oneSliceClears || 0) },
@@ -1637,8 +1761,29 @@ class PrismaSliceApp {
 
   _renderSettingsScreen() {
     const s = this.saveManager.data.settings;
+    const playerId = this.saveManager.data.playerId || 'TG-000000';
+    const nickname = this.saveManager.data.nickname || 'Oyuncu';
     const container = document.getElementById('settings-sections');
     container.innerHTML = `
+      <div class="settings-card">
+        <h3 class="workshop-section-title">${t('setting_account')}</h3>
+        <div class="settings-row">
+          <span class="settings-label">${t('player_id_label')}</span>
+          <div class="player-id-box">
+            <span id="settings-player-id" class="player-id-code tabular-nums"></span>
+            <button type="button" id="btn-copy-player-id" class="btn-metal admin-btn-sm">${t('player_id_copy')}</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <label class="settings-label" for="set-player-nickname">${t('player_nickname_label')}</label>
+          <div class="player-id-box">
+            <input id="set-player-nickname" type="text" class="admin-input" maxlength="24" />
+            <button type="button" id="btn-sync-now" class="btn-primary-gold admin-btn-sm">${t('sync_now_btn')}</button>
+          </div>
+        </div>
+        <p class="settings-sub" id="settings-sync-feedback"></p>
+      </div>
+
       <div class="settings-card">
         <h3 class="workshop-section-title">${t('setting_audio')}</h3>
         <div class="settings-row">
@@ -1677,10 +1822,23 @@ class PrismaSliceApp {
           }</button>
         </div>
         <div class="settings-row">
+          <span class="settings-label">${t('setting_haptics')}</span>
+          <button type="button" id="set-toggle-haptics" class="toggle-btn ${s.haptics !== false ? 'on' : ''}">${
+            s.haptics !== false ? t('on') : t('off')
+          }</button>
+        </div>
+        <div class="settings-row">
           <span class="settings-label">${t('setting_reduce_motion')}</span>
           <button type="button" id="set-toggle-motion" class="toggle-btn ${s.reduceMotion ? 'on' : ''}">${
             s.reduceMotion ? t('on') : t('off')
           }</button>
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <h3 class="workshop-section-title">${t('setting_store_legal')}</h3>
+        <div class="backup-actions">
+          <button type="button" id="btn-open-privacy" class="btn-metal">${t('privacy_policy_btn')}</button>
         </div>
       </div>
 
@@ -1697,6 +1855,39 @@ class PrismaSliceApp {
         <p class="settings-sub" id="settings-feedback"></p>
       </div>
     `;
+
+    // Safe text/value assignments (no innerHTML interpolation of user strings)
+    document.getElementById('settings-player-id').textContent = playerId;
+    const nickInput = document.getElementById('set-player-nickname');
+    nickInput.value = nickname;
+    nickInput.addEventListener('change', () => {
+      const cleaned = nickInput.value.replace(/[<>]/g, '').trim().slice(0, 24) || 'Oyuncu';
+      this.saveManager.data.nickname = cleaned;
+      nickInput.value = cleaned;
+      this.saveManager.save();
+      this._syncWithLiveServer();
+    });
+
+    document.getElementById('btn-copy-player-id').addEventListener('click', async () => {
+      this.audio.playMenuClick();
+      try {
+        await navigator.clipboard?.writeText(playerId);
+      } catch {
+        // Clipboard permission fallback
+      }
+      document.getElementById('settings-sync-feedback').textContent = t('player_id_copied');
+    });
+
+    document.getElementById('btn-sync-now').addEventListener('click', async () => {
+      this.audio.playMenuClick();
+      const cleaned = nickInput.value.replace(/[<>]/g, '').trim().slice(0, 24) || 'Oyuncu';
+      this.saveManager.data.nickname = cleaned;
+      this.saveManager.save();
+      const res = await this._syncWithLiveServer();
+      document.getElementById('settings-sync-feedback').textContent = res
+        ? t('sync_done')
+        : t('sync_offline');
+    });
 
     document.getElementById('set-master-vol').addEventListener('input', (e) => {
       s.masterVolume = Number(e.target.value) / 100;
@@ -1730,6 +1921,13 @@ class PrismaSliceApp {
       this.saveManager.save();
       this._renderSettingsScreen();
     });
+    document.getElementById('set-toggle-haptics').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      s.haptics = s.haptics === false;
+      this.saveManager.save();
+      if (s.haptics) this._triggerHaptic(16);
+      this._renderSettingsScreen();
+    });
     document.getElementById('set-toggle-motion').addEventListener('click', () => {
       this.audio.playMenuClick();
       s.reduceMotion = !s.reduceMotion;
@@ -1737,6 +1935,10 @@ class PrismaSliceApp {
       this.vfx.setReduceMotion(s.reduceMotion);
       this.saveManager.save();
       this._renderSettingsScreen();
+    });
+    document.getElementById('btn-open-privacy').addEventListener('click', () => {
+      this.audio.playMenuClick();
+      this._showModal('modal-privacy');
     });
 
     document.getElementById('btn-export-save').addEventListener('click', () => {
@@ -1785,6 +1987,114 @@ class PrismaSliceApp {
   // =========================================================================
   // HELPERS
   // =========================================================================
+  _renderBlockThemePreview(themeId) {
+    if (themeId === 'fruit_edition') {
+      return `
+        <div class="workshop-preview-stage workshop-preview-stage--fruit" aria-label="Fresh Fruit Collection Preview">
+          <div class="workshop-preview-item">
+            <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+              <path d="M5 13 A16 16 0 0 0 35 13 Z" fill="#14532D" />
+              <path d="M7 13 A14 14 0 0 0 33 13 Z" fill="#DCFCE7" />
+              <path d="M9.5 13 A11.5 11.5 0 0 0 30.5 13 Z" fill="#E11D48" />
+              <ellipse cx="15" cy="18" rx="1.2" ry="2" transform="rotate(-15 15 18)" fill="#1C1917" />
+              <ellipse cx="20" cy="20" rx="1.2" ry="2" fill="#1C1917" />
+              <ellipse cx="25" cy="18" rx="1.2" ry="2" transform="rotate(15 25 18)" fill="#1C1917" />
+            </svg>
+            <span class="workshop-preview-label">${t('fruit_melon')}</span>
+          </div>
+          <div class="workshop-preview-item">
+            <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+              <path d="M20 35 C12 31 8 22 10 15 C11 11 15 10 20 10 C25 10 29 11 30 15 C32 22 28 31 20 35 Z" fill="#F43F5E" stroke="#9F1239" stroke-width="1.2" />
+              <path d="M13 11 L17 6 L20 10 L23 6 L27 11 L22 13 L18 13 Z" fill="#22C55E" />
+              <circle cx="15" cy="18" r="1.1" fill="#FDE047" />
+              <circle cx="24" cy="18" r="1.1" fill="#FDE047" />
+              <circle cx="20" cy="22" r="1.1" fill="#FDE047" />
+              <circle cx="17" cy="27" r="1.1" fill="#FDE047" />
+              <circle cx="23" cy="27" r="1.1" fill="#FDE047" />
+            </svg>
+            <span class="workshop-preview-label">${t('fruit_strawberry')}</span>
+          </div>
+          <div class="workshop-preview-item">
+            <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+              <path d="M20 13 C15 9 8 12 8 21 C8 29 14 35 18 35 C19.5 35 20 34 20 34 C20 34 20.5 35 22 35 C26 35 32 29 32 21 C32 12 25 9 20 13 Z" fill="#22C55E" stroke="#15803D" stroke-width="1.4" />
+              <path d="M20 13 L21 6" stroke="#78350F" stroke-width="2" stroke-linecap="round" />
+              <ellipse cx="24.5" cy="8.5" rx="3.8" ry="2" transform="rotate(-22 24.5 8.5)" fill="#4ADE80" />
+              <ellipse cx="14" cy="18" rx="2.2" ry="4" transform="rotate(-20 14 18)" fill="rgba(255,255,255,0.35)" />
+            </svg>
+            <span class="workshop-preview-label">${t('fruit_apple')}</span>
+          </div>
+          <div class="workshop-preview-item">
+            <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+              <circle cx="20" cy="20" r="13.5" fill="#FACC15" stroke="#CA8A04" stroke-width="1.5" />
+              <circle cx="20" cy="20" r="11" fill="#FEF9C3" />
+              <circle cx="20" cy="20" r="9.2" fill="#FDE047" />
+              <path d="M20 10.5 L20 29.5 M10.5 20 L29.5 20 M13.3 13.3 L26.7 26.7 M26.7 13.3 L13.3 26.7" stroke="#FEF9C3" stroke-width="1.5" />
+              <circle cx="20" cy="20" r="2" fill="#FEF9C3" />
+            </svg>
+            <span class="workshop-preview-label">${t('fruit_citrus')}</span>
+          </div>
+          <div class="workshop-preview-item">
+            <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+              <circle cx="20" cy="21" r="12" fill="#1E40AF" stroke="#38BDF8" stroke-width="1.5" />
+              <circle cx="16" cy="17" r="4.5" fill="rgba(186,230,253,0.32)" />
+              <polygon points="15,10 18,7 20,10 22,7 25,10 22,12 18,12" fill="#34D399" />
+            </svg>
+            <span class="workshop-preview-label">${t('fruit_berry')}</span>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="workshop-preview-stage" aria-label="Pure Crystal Preview">
+        <div class="workshop-preview-item">
+          <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+            <polygon points="20,5 32,14 27,33 13,33 8,14" fill="rgba(245,158,11,0.4)" stroke="#FBBF24" stroke-width="1.6" />
+            <polygon points="20,5 32,14 20,21" fill="rgba(253,230,138,0.42)" />
+          </svg>
+          <span class="workshop-preview-label">${t('crystal_amber')}</span>
+        </div>
+        <div class="workshop-preview-item">
+          <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+            <polygon points="20,5 32,20 20,35 8,20" fill="rgba(56,189,248,0.38)" stroke="#7DD3FC" stroke-width="1.6" />
+            <polygon points="20,5 32,20 20,20" fill="rgba(186,230,253,0.42)" />
+          </svg>
+          <span class="workshop-preview-label">${t('crystal_cyan')}</span>
+        </div>
+        <div class="workshop-preview-item">
+          <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+            <polygon points="20,5 32,12 32,28 20,35 8,28 8,12" fill="rgba(16,185,129,0.38)" stroke="#34D399" stroke-width="1.6" />
+            <polygon points="20,5 32,12 20,20" fill="rgba(167,243,208,0.4)" />
+          </svg>
+          <span class="workshop-preview-label">${t('crystal_emerald')}</span>
+        </div>
+        <div class="workshop-preview-item">
+          <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+            <polygon points="20,5 25,15 35,20 25,25 20,35 15,25 5,20 15,15" fill="rgba(244,63,94,0.38)" stroke="#FB7185" stroke-width="1.6" />
+            <circle cx="20" cy="20" r="3" fill="rgba(254,205,211,0.5)" />
+          </svg>
+          <span class="workshop-preview-label">${t('crystal_ruby')}</span>
+        </div>
+        <div class="workshop-preview-item">
+          <svg viewBox="0 0 40 40" class="workshop-preview-svg" aria-hidden="true">
+            <polygon points="20,6 33,29 7,29" fill="rgba(167,139,250,0.38)" stroke="#C4B5FD" stroke-width="1.6" />
+            <polygon points="20,6 26,20 14,20" fill="rgba(221,214,254,0.38)" />
+          </svg>
+          <span class="workshop-preview-label">${t('crystal_violet')}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _triggerHaptic(pattern = 12) {
+    if (!this.saveManager.data.settings.haptics) return;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore vibration API restrictions on unsupported browsers
+    }
+  }
+
   _switchLanguage(lang) {
     this.audio.playMenuClick();
     this.saveManager.data.settings.language = lang;
@@ -1950,7 +2260,9 @@ class PrismaSliceApp {
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     window.__prismaApp = new PrismaSliceApp();
+    window.app = window.__prismaApp;
   });
 } else {
   window.__prismaApp = new PrismaSliceApp();
+  window.app = window.__prismaApp;
 }

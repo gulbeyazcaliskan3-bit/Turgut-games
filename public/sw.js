@@ -1,10 +1,10 @@
 /**
- * PRISMA SLICE — Offline-First Service Worker (v1.3.0)
+ * PRISMA SLICE — Offline-First Service Worker (v1.4.0)
  * Precaches application shell, manifest, icons, local stylesheets, scripts, and
  * Vite-bundled chunks so PRISMA SLICE runs 100% offline on mobile and desktop.
  */
 
-const CACHE_NAME = 'turgut-prisma-slice-v1.3.0';
+const CACHE_NAME = 'turgut-prisma-slice-v1.5.1';
 const FONT_CACHE_NAME = 'turgut-prisma-fonts-v1';
 
 const CORE_PRECACHE_URLS = [
@@ -21,6 +21,7 @@ const CORE_PRECACHE_URLS = [
 function isViteInternalRequest(url) {
   return (
     url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/node_modules/.vite/') ||
     url.searchParams.has('t') ||
     url.searchParams.has('import') ||
@@ -136,12 +137,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets (JS, CSS, bundled /assets/*, PNG, SVG, JSON):
-  // Cache-first with MIME validation and background revalidation when online
+  // Immutable hashed bundles (/assets/*) and binary icons: cache-first with background refresh
+  // Mutable dev/unhashed JS/CSS/JSON: network-first with offline cache fallback
+  const isImmutableAsset =
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg');
+
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       const cached = await cache.match(request, { ignoreSearch: false });
-      if (cached && isMimeValidForRequest(request, url, cached)) {
+
+      if (isImmutableAsset && cached && isMimeValidForRequest(request, url, cached)) {
         fetch(request)
           .then((res) => {
             if (isMimeValidForRequest(request, url, res)) {
