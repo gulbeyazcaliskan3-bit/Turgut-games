@@ -25,6 +25,8 @@ export function buildDefaultClientLiveConfig() {
     gameSpeed: BASE_SIM_SPEED,
     shopPrices: {
       ingamePowerupCost: INGAME_POWERUP_DUST_COST,
+      adRewardDust: 50,
+      adCooldownSec: 30,
       powerups: { ...POWERUP_SHOP_COSTS },
       themes: Object.fromEntries(WORKSHOP_BLOCK_THEMES.map((t) => [t.id, t.cost])),
       trails: Object.fromEntries(WORKSHOP_TRAILS.map((t) => [t.id, t.cost])),
@@ -150,6 +152,16 @@ export class LiveClient {
   getIngamePowerupCost() {
     const c = Number(this.liveConfig?.shopPrices?.ingamePowerupCost);
     return Number.isFinite(c) && c >= 0 ? Math.round(c) : INGAME_POWERUP_DUST_COST;
+  }
+
+  getAdRewardDust() {
+    const c = Number(this.liveConfig?.shopPrices?.adRewardDust);
+    return Number.isFinite(c) && c >= 0 ? Math.round(c) : 50;
+  }
+
+  getAdCooldownSec() {
+    const c = Number(this.liveConfig?.shopPrices?.adCooldownSec);
+    return Number.isFinite(c) && c >= 5 ? Math.round(c) : 30;
   }
 
   getPowerupShopCosts() {

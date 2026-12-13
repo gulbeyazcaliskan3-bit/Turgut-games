@@ -5,6 +5,8 @@
 
 export interface LiveShopPrices {
   ingamePowerupCost: number;
+  adRewardDust: number;
+  adCooldownSec: number;
   powerups: {
     quake: number;
     chroma: number;
@@ -94,6 +96,8 @@ export function createDefaultLiveConfig(): LiveConfig {
     gameSpeed: 0.84,
     shopPrices: {
       ingamePowerupCost: 50,
+      adRewardDust: 50,
+      adCooldownSec: 30,
       powerups: {
         quake: 25,
         chroma: 30,
@@ -181,6 +185,8 @@ export function sanitizeShopPrices(raw: unknown, base = createDefaultLiveConfig(
 
   return {
     ingamePowerupCost: clampInt(src.ingamePowerupCost, 0, 10000, base.ingamePowerupCost),
+    adRewardDust: clampInt(src.adRewardDust, 0, 5000, base.adRewardDust),
+    adCooldownSec: clampInt(src.adCooldownSec, 5, 600, base.adCooldownSec),
     powerups: {
       quake: clampInt(rawPowerups.quake, 0, 10000, base.powerups.quake),
       chroma: clampInt(rawPowerups.chroma, 0, 10000, base.powerups.chroma),

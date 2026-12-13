@@ -386,3 +386,41 @@ test('Play Store readiness: BASE_SIM_SPEED pacing, haptics persistence, and mani
   assert.equal(manifest.prefer_related_applications, false);
 });
 
+test('Perfect Halve Precision Cut: 50/50 cut yields ratio in [0.44, 0.50] and qualifies for precision mastery', () => {
+  const hex = makeRegularPolygon(450, 200, 60, 6);
+  const pieces = slicePolygon(hex, { x: 350, y: 200 }, { x: 550, y: 200 });
+  assert.equal(pieces.length, 2);
+  const a0 = polygonArea(pieces[0]);
+  const a1 = polygonArea(pieces[1]);
+  const total = a0 + a1;
+  const ratio = Math.min(a0, a1) / total;
+  assert.ok(ratio >= 0.44 && ratio <= 0.50, `Expected perfect halve ratio around 0.50, got ${ratio}`);
+});
+
+test('AdManager: cooldown tracking, native bridge detection, and rewarded callbacks', async () => {
+  const { AdManager } = await import('../js/adManager');
+  const mockApp = {
+    _showModal: () => {},
+    _hideAllModals: () => {},
+    audio: { playVictory: () => {} },
+  };
+  const adManager = new AdManager(mockApp as any);
+  assert.equal(adManager.canShowRewardedAd(), true);
+
+  let rewarded = false;
+  // Test simulated ad completion
+  adManager.showRewardedAd({
+    placement: 'free_dust',
+    amount: 50,
+    onSuccess: () => {
+      rewarded = true;
+    },
+  });
+
+  // Since mock DOM elements are absent in node, fallback executes onSuccess immediately
+  assert.equal(rewarded, true);
+  assert.ok(adManager.lastAdTime > 0);
+  assert.equal(adManager.canShowRewardedAd(), false);
+  assert.ok(adManager.getRemainingCooldownSec() > 0);
+});
+

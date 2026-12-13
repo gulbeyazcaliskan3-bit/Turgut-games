@@ -32,6 +32,7 @@ import { BackgroundCanvas } from './backgroundCanvas.js';
 import { getComboTier } from './resonanceEngine.js';
 import { LiveClient } from './liveClient.js';
 import { AdminStudio } from './adminStudio.js';
+import { AdManager } from './adManager.js';
 
 class PrismaSliceApp {
   constructor() {
@@ -39,6 +40,7 @@ class PrismaSliceApp {
     this.audio = new AudioEngine();
     this.particles = new ParticleEngine();
     this.vfx = new VfxEngine();
+    this.adManager = new AdManager(this);
 
     this.achievements = new AchievementManager(this.saveManager, (toast) => {
       this._showAchievementToast(toast);
@@ -307,6 +309,54 @@ class PrismaSliceApp {
     document.getElementById('btn-defeat-extra-blade').addEventListener('click', () => {
       this._useExtraBladesFromDefeat();
     });
+
+    const defeatAdReviveBtn = document.getElementById('btn-defeat-ad-revive');
+    if (defeatAdReviveBtn) {
+      defeatAdReviveBtn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        this.adManager.showRewardedAd({
+          placement: 'revive_blade',
+          amount: 1,
+          onSuccess: () => {
+            this._hideAllModals();
+            this._setState('playing');
+            this.physics.addExtraBlades(1);
+            this._syncPowerupHud();
+            if (!this.gameRafId) {
+              this._startGameLoop();
+            }
+            this._showAchievementToast({
+              kicker: 'REKLAM ÖDÜLÜ',
+              title: '+1 Ekstra Kesim Hakkı Kazandınız!'
+            });
+          }
+        });
+      });
+    }
+
+    const workshopWatchAdBtn = document.getElementById('btn-workshop-watch-ad');
+    if (workshopWatchAdBtn) {
+      workshopWatchAdBtn.addEventListener('click', () => {
+        this.audio.playMenuClick();
+        const adReward = this.liveClient.getAdRewardDust ? this.liveClient.getAdRewardDust() : 50;
+        this.adManager.showRewardedAd({
+          placement: 'free_dust',
+          amount: adReward,
+          onSuccess: () => {
+            this.saveManager.addDust(adReward);
+            this.saveManager.save();
+            this._syncWithLiveServer();
+            this._renderWorkshopScreen();
+            this._refreshTitleSummary();
+            this._showAchievementToast({
+              kicker: 'REKLAM ÖDÜLÜ',
+              title: `+${adReward} Kristal Tozu (Dust) Hesabınıza Eklendi!`
+            });
+          }
+        });
+      });
+    }
+
     document.getElementById('btn-defeat-retry').addEventListener('click', (e) => {
       e.currentTarget.blur();
       this.audio.playMenuClick();
@@ -918,7 +968,7 @@ class PrismaSliceApp {
   // =========================================================================
   // PHYSICS EVENT CALLBACKS & JUICE
   // =========================================================================
-  _handleSliceSuccess({ cutA, cutEnd, slicedCount, airSlicedCount = 0, cutColors = [], bonus = null }) {
+  _handleSliceSuccess({ cutA, cutEnd, slicedCount, perfectHalveCount = 0, airSlicedCount = 0, cutColors = [], bonus = null }) {
     const trail =
       WORKSHOP_TRAILS.find((tr) => tr.id === this.saveManager.data.workshop.equippedTrail) ||
       WORKSHOP_TRAILS[0];
@@ -944,6 +994,18 @@ class PrismaSliceApp {
 
     if (airSlicedCount > 0) {
       this.audio.playAirSlice();
+    }
+
+    // Perfect Halve (50/50 balance) Precision Cut Reward
+    if (perfectHalveCount > 0) {
+      const mx = (cutA.x + cutEnd.x) * 0.5;
+      const my = (cutA.y + cutEnd.y) * 0.5;
+      const dustReward = perfectHalveCount * 5;
+      this.saveManager.addDust(dustReward);
+      this.saveManager.save();
+      this.particles.spawnPopup(mx, my - 34, `+${dustReward} DUST`, '#FCD34D', '★ MÜKEMMEL DİLİM');
+      this.particles.spawnSparkleShower(mx, my, '#F59E0B', 20);
+      this.audio.playDustPurchase();
     }
 
     if (bonus && bonus.bonusPoints > 0) {
@@ -1473,6 +1535,15 @@ class PrismaSliceApp {
     const lang = getLanguage();
     const save = this.saveManager.data;
     document.getElementById('workshop-dust-balance').textContent = `${save.prismDust} Dust`;
+
+    const adBtnText = document.getElementById('btn-workshop-watch-ad-text');
+    if (adBtnText) {
+      const rewardAmt = this.liveClient.getAdRewardDust();
+      adBtnText.textContent =
+        lang === 'en'
+          ? `Free +${rewardAmt} Dust (Watch Ad)`
+          : `Ücretsiz +${rewardAmt} Dust (Reklam İzle)`;
+    }
 
     const container = document.getElementById('workshop-content');
     container.innerHTML = '';

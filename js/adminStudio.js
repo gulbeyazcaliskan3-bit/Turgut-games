@@ -537,6 +537,18 @@ export class AdminStudio {
         val: this.liveClient.getIngamePowerupCost(),
       },
       {
+        group: 'adRewardDust',
+        key: 'adRewardDust',
+        label: 'Ödüllü Reklam: Dust Ödülü',
+        val: this.liveClient.getAdRewardDust(),
+      },
+      {
+        group: 'adCooldownSec',
+        key: 'adCooldownSec',
+        label: 'Ödüllü Reklam: Bekleme (sn)',
+        val: this.liveClient.getAdCooldownSec(),
+      },
+      {
         group: 'powerups',
         key: 'quake',
         label: 'Mağaza: Sarsıntı (+1)',
@@ -605,6 +617,8 @@ export class AdminStudio {
 
     const shopPrices = {
       ingamePowerupCost: 50,
+      adRewardDust: 50,
+      adCooldownSec: 30,
       powerups: {},
       themes: {},
       trails: {},
@@ -617,6 +631,10 @@ export class AdminStudio {
       const num = Math.max(0, Math.round(Number(input.value) || 0));
       if (group === 'ingame') {
         shopPrices.ingamePowerupCost = num;
+      } else if (group === 'adRewardDust') {
+        shopPrices.adRewardDust = num;
+      } else if (group === 'adCooldownSec') {
+        shopPrices.adCooldownSec = Math.max(5, num);
       } else if (shopPrices[group]) {
         shopPrices[group][key] = num;
       }

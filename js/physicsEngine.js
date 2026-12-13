@@ -753,6 +753,7 @@ export class PhysicsEngine {
     const cutAngle = Math.atan2(cutEnd.y - cutA.y, cutEnd.x - cutA.x);
 
     let slicedCount = 0;
+    let perfectHalveCount = 0;
     let airSlicedCount = 0;
     let resonanceSlicedCount = 0;
     let iceHitCount = 0;
@@ -766,6 +767,15 @@ export class PhysicsEngine {
       const pieces = slicePolygon(outline, cutA, cutEnd, MIN_SLICE_AREA);
       if (pieces.length >= 2) {
         slicedCount++;
+        if (pieces.length === 2) {
+          const a0 = polygonArea(pieces[0]);
+          const a1 = polygonArea(pieces[1]);
+          const total = a0 + a1;
+          const ratio = Math.min(a0, a1) / (total || 1);
+          if (ratio >= 0.44 && ratio <= 0.50) {
+            perfectHalveCount++;
+          }
+        }
         const wasDynamic = !crystal.isStatic;
         const spd = wasDynamic ? Math.hypot(crystal.velocity.x, crystal.velocity.y) : 0;
         const isAirSlice = wasDynamic && spd >= 1.45;
@@ -869,6 +879,7 @@ export class PhysicsEngine {
           cutA,
           cutEnd,
           slicedCount,
+          perfectHalveCount,
           iceHitCount,
           airSlicedCount,
           cutColors: Array.from(cutColors),
@@ -881,6 +892,7 @@ export class PhysicsEngine {
 
     return {
       slicedCount,
+      perfectHalveCount,
       iceHitCount,
       airSlicedCount,
       blockedBySteel: clip.clipped,
